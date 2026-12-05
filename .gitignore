@@ -1,0 +1,6 @@
+# SwiftPM のビルド成果物
+.build/
+.swiftpm/
+# scripts/build-app.sh が作る .app（既定の出力先は ~/Applications だが、引数でここに出したとき用）
+*.app
+.DS_Store

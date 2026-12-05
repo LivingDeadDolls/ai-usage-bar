@@ -1,0 +1,74 @@
+# ai-usage-bar
+
+Claude Code と Codex の使用上限（5 時間枠・週枠・モデル別の枠）を、複数のアカウントについてまとめて表示する macOS のメニューバー常駐アプリ。
+
+- メニューバーには、サービスのロゴに続けて、アカウントごとの週の使用率をドーナツで並べる。今セッションが動いているアカウントには、ドーナツの右下に青い点が付く。
+- メニューバーを押すと開くパネルには、アカウントごとのカードを Codex と Claude Code の 2 列で並べる。カードは週の使用率を標準で出し、5 時間枠とモデル別の枠は「詳細」の中にたたむ。
+- カードはドラッグで並べ替えられる。列の見出しのアイコンを押すと、その列のカードとメニューバーのドーナツを隠せる。
+
+## 必要なもの
+
+- macOS 14 以降
+- Swift 6 のツールチェーン（Command Line Tools で足りる。Xcode は要らない）
+- `claude`（Claude Code）と `codex`（Codex CLI）。どちらもログイン済みで、`~/.local/bin`・`/opt/homebrew/bin`・`/usr/local/bin` のどれかにあること
+
+## 入れ方
+
+```sh
+scripts/build-app.sh               # ~/Applications/AIUsageBar.app を作り、SelfTest を流す
+scripts/install-launch-agent.sh    # ログイン時に起動する LaunchAgent を入れ、今すぐ起動する
+```
+
+作り直すときも同じ 2 つを流す。名前（バンドル ID・アプリ名・出力先）は `scripts/config.sh` にまとめてある。
+
+外すときは、LaunchAgent を止めてから、設定ファイルとアプリを消す。
+
+```sh
+launchctl bootout gui/$(id -u)/io.github.livingdeaddolls.ai-usage-bar
+rm ~/Library/LaunchAgents/io.github.livingdeaddolls.ai-usage-bar.plist
+rm -r ~/Applications/AIUsageBar.app
+```
+
+## アカウントの登録
+
+表示するアカウントは、設定フォルダの一覧 `~/.config/usagebar/accounts.json` で決まる。Claude Code は `CLAUDE_CONFIG_DIR`、Codex は `CODEX_HOME` で切り替える設定フォルダを、1 つが 1 アカウントとして並べる。
+
+```json
+{
+  "claude" : [ "/Users/me/.claude", "/Users/me/claude-work" ],
+  "codex"  : [ "/Users/me/.codex" ]
+}
+```
+
+ファイルが無ければ、既定の `~/.claude` と `~/.codex` だけで作る。動いている `claude` や `codex` のセッションが一覧に無い設定フォルダを使っていれば、そのフォルダを自動で書き足す（ログイン情報のあるフォルダに限る）。同じアカウントが 2 つのフォルダにあるときは、一覧で先に書かれたほうだけを表示する。
+
+## 仕組み
+
+値は 5 分ごとに、各設定フォルダで CLI を起動して聞く。どちらもモデルへの要求を送らないので、トークンは消費しない。
+
+- **Claude Code**: `claude -p` を入出力とも stream-json で起動し、制御要求 `initialize`（メールとプラン）と `get_usage`（上限）を送る。利用者の SessionStart フックが 5 分ごとに動かないよう `disableAllHooks` を指定し、`--no-session-persistence` で会話の記録も残さない。
+- **Codex**: `codex app-server` を起動し、JSON-RPC で `account/read` と `account/rateLimits/read` を呼ぶ。枠の種類は、返ってくる位置ではなく窓の長さ（300 分・10080 分・月単位）で見分ける。
+
+「使用中」の判定は 30 秒ごとに行う。外部コマンドは起動せず、`proc_listallpids` で `claude` と `codex` のプロセスを探し、その環境変数（`KERN_PROCARGS2`）から設定フォルダを読む。設定フォルダからは、ログイン情報（Claude は `.claude.json`、Codex は `auth.json`）に書かれたメールを読み、カードと突き合わせる。
+
+どちらの取得方法も、安定版として公開された仕組みではない（Claude の `get_usage` は SDK の制御要求、Codex の app-server は実験的な機能）。CLI の更新で形が変わると、カードにエラーが出る。
+
+## 構成
+
+```
+Sources/UsageCore/    UI を持たないロジック（CLI との会話、応答の解析、アカウント一覧、セッションの検出）
+Sources/AIUsageBar/   メニューバーとパネルの画面（SwiftUI）
+Sources/SelfTest/     UsageCore の検査。build-app.sh が毎回流す（`swift run SelfTest` でも動く）
+scripts/              .app の組み立てと LaunchAgent の登録
+Resources/Info.plist  .app の Info.plist の元
+```
+
+Command Line Tools だけの環境では XCTest も swift-testing も使えないので、検査は実行ファイル（SelfTest）にしている。`swift run SelfTest --live` は、手元のアカウントについて実際に取得して結果を出す。
+
+## ロゴについて
+
+`Sources/AIUsageBar/Resources/` の `codex.svg` と `claude.svg` は、OpenAI と Anthropic のロゴ（各社の商標）である。このリポジトリを公開するときは、扱いを見直す必要がある。
+
+## ライセンス
+
+MIT（ロゴを除く）。[LICENSE](LICENSE) を参照。
