@@ -108,16 +108,18 @@ public final class EmailCache {
     }
 }
 
-// 動いているセッションの数を「provider:メール」ごとに数える。取得済みのアカウントのフォルダはファイルを読まずに済ませる
-public func sessionsByEmail(_ running: Running, accounts: [Account], cache: EmailCache) -> [String: Int] {
-    var known: [String: String] = [:]
-    for account in accounts { if let email = account.usage?.accountEmail { known[account.provider + ":" + account.dir] = email } }
+// 動いているセッションの数を、表示中のアカウントの id ごとに数える。取得に失敗したアカウント（usage が nil）も数える。
+// フォルダごとに、(1) 同じサービスで dir が一致するアカウント、(2) 無ければログイン情報のメールが一致するアカウント
+// （重複排除で隠れたフォルダはここで表示中のものに数える）。どちらでもなければ数えない。email は (サービス, フォルダ) → メール
+public func sessionsByAccount(_ running: Running, accounts: [Account], email: (String, String) -> String?) -> [String: Int] {
     var result: [String: Int] = [:]
     for (provider, dirs) in running {
+        let candidates = accounts.filter { $0.provider == provider }
         for (dir, count) in dirs {
-            if let email = known[provider + ":" + dir] ?? cache.email(provider: provider, dir: dir) {
-                result[provider + ":" + email, default: 0] += count
+            let matched = candidates.first { $0.dir == dir } ?? email(provider, dir).flatMap { mail in
+                candidates.first { ($0.usage?.accountEmail ?? email(provider, $0.dir)) == mail }
             }
+            if let matched { result[matched.id, default: 0] += count }
         }
     }
     return result

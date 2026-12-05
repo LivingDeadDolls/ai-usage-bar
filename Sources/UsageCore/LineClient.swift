@@ -54,14 +54,28 @@ public final class LineClient {
         }
     }
 
-    // 入力を閉じると両 CLI とも自分で終わる。終わらなければ SIGTERM、それでも残れば SIGKILL で回収する
+    // 入力を閉じると両 CLI とも自分で終わる（そのときは何もしない）。終わらなければ SIGTERM、それでも残れば SIGKILL で回収する。
+    // CLI が起動した補助プロセス（子孫）も同じ順で止める。子が死ぬと子孫の親が 1 に付け替わって辿れなくなるので、SIGTERM の前に集める
     public func close() {
         try? input.fileHandleForWriting.close()
         waitForExit(seconds: 1)
-        if process.isRunning { process.terminate(); waitForExit(seconds: 1) }
-        if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+        if process.isRunning {
+            let descendants = descendantPIDs(of: process.processIdentifier)
+            process.terminate(); descendants.forEach { kill($0, SIGTERM) }
+            waitForExit(seconds: 1)
+            descendants.forEach { kill($0, SIGKILL) }   // 既に終わっていれば ESRCH で何も起きない
+            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+        }
         process.waitUntilExit()   // SIGKILL のあとなら戻る
         try? output.fileHandleForReading.close()
+    }
+
+    // shortcut: 1 つの親につき 256 子まで見る。CLI の補助プロセスはそこまで増えない
+    func descendantPIDs(of pid: pid_t) -> [pid_t] {
+        var pids = [pid_t](repeating: 0, count: 256)
+        let count = Int(proc_listchildpids(pid, &pids, Int32(pids.count * MemoryLayout<pid_t>.stride)))
+        let children = pids.prefix(max(0, count)).filter { $0 > 0 }
+        return children + children.flatMap { descendantPIDs(of: $0) }
     }
 
     private func waitForExit(seconds: Int) {

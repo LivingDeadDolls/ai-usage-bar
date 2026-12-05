@@ -1,14 +1,15 @@
-// 設定フォルダの一覧（~/.config/usagebar/accounts.json）の読み書きと、全アカウントの取得・重複排除・並べ替え。
+// 設定フォルダの一覧（人が編集する accounts.json と、アプリが書く discovered.json）の読み込みと、全アカウントの取得・重複排除・並べ替え。
 import Foundation
 
 let home = FileManager.default.homeDirectoryForCurrentUser.path
 public let configFile = home + "/.config/usagebar/accounts.json"
+public let discoveredFile = home + "/Library/Application Support/ai-usage-bar/discovered.json"
 public let defaultDir = ["claude": home + "/.claude", "codex": home + "/.codex"]
 let envKey = ["claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME"]
 // 取得用に起動した子の印。動いているセッションの数（Sessions.swift の countRunning）から外す
 let probeKey = "AI_USAGE_BAR_PROBE"
 
-// 設定ファイルの状態。無い（既定値で作ってよい）／読めた／あるのに読めない（壊れている。書き込まない）
+// 設定ファイルの状態。無い／読めた／あるのに読めない（壊れている。上書きしない）
 enum SourcesFile {
     case missing
     case ok([String: [String]])
@@ -48,60 +49,58 @@ private func newLoginDirs(_ running: Running, in sources: [String: [String]]) ->
     return result
 }
 
-// accounts.json を排他ロックの中で読み直し、無いフォルダだけ足して atomic に書く。
-// 読んでから書くまでに手編集や別プロセスが書いた内容を失わないよう、ロックの中で判定をやり直す
-private func updateSources(_ file: String, running: Running) -> SourcesFile {
+// 読んだ結果を「フォルダの一覧」と「読めない理由」にする。無いときは空（既定値にするかは呼び出し側が決める）
+private func unpack(_ state: SourcesFile, _ name: String) -> (dirs: [String: [String]], error: String?) {
+    switch state {
+    case .ok(let dirs): (dirs, nil)
+    case .missing: ([:], nil)
+    case .broken(let reason): ([:], "\(name) を読めない: \(reason)")
+    }
+}
+
+// 動いているセッションから見つけたフォルダを discovered.json へ足す。人が編集する accounts.json には書かない（保存が重なって手編集を失わないため）。
+// 排他ロックの中で読み直し、無いフォルダだけ足して atomic に書く。読んでから書くまでに別プロセスが書いた内容を失わないよう、判定をやり直す。
+// 壊れている discovered.json は上書きせず、見つけたフォルダはメモリ上でだけ足す
+private func updateDiscovered(_ file: String, known sources: [String: [String]], running: Running) -> (dirs: [String: [String]], error: String?) {
+    func fresh(_ found: [String: [String]]) -> [String: [String]] {
+        newLoginDirs(running, in: sources.merging(found) { $0 + $1 })
+    }
+    let first = unpack(readSources(file), "discovered.json")
+    if fresh(first.dirs).isEmpty { return first }
     try? FileManager.default.createDirectory(atPath: (file as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
     let lock = open(file + ".lock", O_CREAT | O_RDWR, 0o600)
-    guard lock >= 0 else { return readSources(file) }
-    defer { close(lock) }   // close でロックも外れる
-    flock(lock, LOCK_EX)
-    var sources: [String: [String]]
-    var changed = false
-    switch readSources(file) {
-    case .broken(let reason): return .broken(reason)   // 壊れているファイルは上書きしない
-    case .missing: sources = defaultSources; changed = true
-    case .ok(let saved): sources = saved
-    }
-    for (provider, dirs) in newLoginDirs(running, in: sources) { sources[provider, default: []] += dirs; changed = true }
-    if changed {
+    if lock >= 0 { flock(lock, LOCK_EX) }
+    defer { if lock >= 0 { close(lock) } }   // close でロックも外れる
+    var (dirs, error) = unpack(readSources(file), "discovered.json")
+    let added = fresh(dirs)
+    for (provider, new) in added { dirs[provider, default: []] += new }
+    if !added.isEmpty && error == nil {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        try? encoder.encode(sources).write(to: URL(fileURLWithPath: file), options: .atomic)
+        try? encoder.encode(dirs).write(to: URL(fileURLWithPath: file), options: .atomic)
     }
-    return .ok(sources)
+    return (dirs, error)
 }
 
 public struct Discovery: Sendable {
     public let accounts: [Account]
-    public let configError: String?   // accounts.json が読めないときの理由
+    public let configError: String?   // accounts.json / discovered.json が読めないときの理由（どちらのファイルかを含む）
 }
 
-public func discover(running: Running, file: String = configFile) -> Discovery {
-    var state = readSources(file)
-    switch state {
-    case .ok(let sources) where newLoginDirs(running, in: sources).isEmpty: break
-    case .broken: break
-    default: state = updateSources(file, running: running)
-    }
-    var sources: [String: [String]]
-    var configError: String?
-    switch state {
-    case .ok(let saved): sources = saved
-    case .missing: sources = defaultSources   // 作れなかったとき
-    case .broken(let reason):
-        // 壊れていても動きは止めない。既定値と動いているセッションのフォルダを出し、ファイルには書かない
-        configError = reason
-        sources = defaultSources
-        for (provider, dirs) in newLoginDirs(running, in: sources) { sources[provider, default: []] += dirs }
-    }
+// 並びは accounts.json（無ければ既定値）、そのあとに discovered.json のうち accounts.json に無いフォルダ。accounts.json には書かない
+public func discover(running: Running, file: String = configFile, discoveredFile: String = discoveredFile) -> Discovery {
+    let state = readSources(file)
+    var sources = defaultSources   // 無いときと壊れているときは既定値
+    if case .ok(let saved) = state { sources = saved }
+    let discovered = updateDiscovered(discoveredFile, known: sources, running: running)
+    let errors = [unpack(state, "accounts.json").error, discovered.error].compactMap { $0 }
     // 同じサービスの同じフォルダ（チルダ展開後）は 1 つにまとめる
     let accounts = ["codex", "claude"].flatMap { provider in
         var seen = Set<String>()
-        return (sources[provider] ?? []).map { ($0 as NSString).expandingTildeInPath }.filter { seen.insert($0).inserted }.map { dir in
+        return ((sources[provider] ?? []) + (discovered.dirs[provider] ?? [])).map { ($0 as NSString).expandingTildeInPath }.filter { seen.insert($0).inserted }.map { dir in
             Account(provider: provider, dir: dir, env: dir == defaultDir[provider] ? [:] : [envKey[provider]!: dir])
         }
     }
-    return Discovery(accounts: accounts, configError: configError)
+    return Discovery(accounts: accounts, configError: errors.isEmpty ? nil : errors.joined(separator: " / "))
 }
 
 public func fetch(_ account: Account) async -> Account {
@@ -133,8 +132,8 @@ public struct Collected: Sendable {
 }
 
 // アプリ（Store.refresh）と SelfTest --live が通る収集処理: 一覧を決め、全アカウントを並行して取得し、重複を除く
-public func collect(running: Running, file: String = configFile) async -> Collected {
-    let found = discover(running: running, file: file)
+public func collect(running: Running, file: String = configFile, discoveredFile: String = discoveredFile) async -> Collected {
+    let found = discover(running: running, file: file, discoveredFile: discoveredFile)
     let fetched = await withTaskGroup(of: Account.self) { group in
         for account in found.accounts { group.addTask { await fetch(account) } }
         var result: [String: Account] = [:]; for await account in group { result[account.id] = account }

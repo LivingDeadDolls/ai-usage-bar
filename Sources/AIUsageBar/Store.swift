@@ -4,8 +4,8 @@ import UsageCore
 
 @MainActor final class Store: ObservableObject {
     @Published var accounts: [Account]
-    @Published var configError: String?   // accounts.json が読めないときの理由。パネルの見出しの下に出す
-    @Published var sessions: [String: Int] = [:]   // 「provider:メール」→ 動いているセッションの数
+    @Published var configError: String?   // accounts.json / discovered.json が読めないときの理由。パネルの見出しの下に出す
+    @Published var sessions: [String: Int] = [:]   // アカウントの id → 動いているセッションの数
     @Published var loading = false
     @Published var updated: Date?
     // ドラッグで決めた並び（アカウントの id の配列）。載っていないアカウントはメール順で後ろに付く
@@ -13,12 +13,12 @@ import UsageCore
     private let emails = EmailCache()
 
     func sessionCount(_ account: Account) -> Int {
-        account.usage?.accountEmail.map { sessions[account.provider + ":" + $0] ?? 0 } ?? 0
+        sessions[account.id] ?? 0
     }
 
     // 値が同じときは代入しない。@Published は代入のたびに画面（メニューバーの画像も）を描き直すため
     func updateSessions() {
-        let latest = sessionsByEmail(runningDirs(), accounts: accounts, cache: emails)
+        let latest = sessionsByAccount(runningDirs(), accounts: accounts) { emails.email(provider: $0, dir: $1) }
         if latest != sessions { sessions = latest }
     }
 
@@ -33,7 +33,8 @@ import UsageCore
         UserDefaults.standard.set(order, forKey: "order")
     }
 
-    // 並び順と詳細の開閉は、以前はフォルダのパスで保存していた。アカウントの id へ一度だけ読み替える
+    // 並び順と詳細の開閉は、以前はフォルダのパスで保存していた。アカウントの id へ読み替える。
+    // 一覧にあとからフォルダが入ったときも読み替わるよう、起動時と accounts が変わるたびに呼ぶ（古い形式が残っていなければ書かない）
     private func migrateStoredIDs() {
         let migrated = migrateIDs(order, accounts: accounts)
         if migrated != order { order = migrated; UserDefaults.standard.set(order, forKey: "order") }
@@ -66,7 +67,7 @@ import UsageCore
         guard !loading else { return }
         loading = true
         let collected = await collect(running: runningDirs())
-        if collected.accounts != accounts { accounts = collected.accounts }
+        if collected.accounts != accounts { accounts = collected.accounts; migrateStoredIDs() }
         if collected.configError != configError { configError = collected.configError }
         // 取得に数秒かかる間に 30 秒の判定やパネルの表示が新しい結果を入れているので、取得前の検出は使わず、もう一度検出する
         updateSessions()

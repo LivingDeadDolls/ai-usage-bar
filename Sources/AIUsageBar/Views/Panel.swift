@@ -25,7 +25,7 @@ struct Panel: View {
                 Button { NSApp.terminate(nil) } label: { Image(systemName: "power") }.buttonStyle(.borderless)
             }
             if let error = store.configError {
-                Text("accounts.json を読めない: \(error)").font(.caption2).foregroundStyle(.red).lineLimit(1).help(error)
+                Text(error).font(.caption2).foregroundStyle(.red).lineLimit(1).help(error)
             }
             HStack(alignment: .top, spacing: 12) {
                 ForEach(["codex", "claude"], id: \.self) { provider in

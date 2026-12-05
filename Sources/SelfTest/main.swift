@@ -81,8 +81,14 @@ func selfTest() {
         Account(provider: "codex", dir: dir, env: [:], usage: email.map { Usage(primary: nil, secondary: nil, accountEmail: $0, loginMethod: nil) })
     }
     check(dedupe([mk("1", "a"), mk("2", "a"), mk("3", nil), mk("4", nil)]).map(\.dir) == ["1", "3", "4"])
-    // 取得済みのアカウントのフォルダはファイルを読まずにメールが引ける（存在しないフォルダでも数えられる）
-    check(sessionsByEmail(["codex": ["1": 2, "2": 1, "/none": 1]], accounts: [mk("1", "a"), mk("2", "a")], cache: EmailCache()) == ["codex:a": 3])
+    // 動いているセッションの割り当て: 取得に失敗した（usage が nil の）アカウントでも dir が一致すれば数える。
+    // dir が違ってもログイン情報のメールが一致すれば表示中のアカウントに数える（失敗したアカウントのメールは dir から読む）。どれにも当たらなければ数えない
+    let failed = Account(provider: "codex", dir: "/1", env: [:])
+    let mails = ["codex:/1": "q", "codex:/hidden": "a", "codex:/hidden2": "q", "codex:/other": "z"]
+    let assigned = sessionsByAccount(
+        ["codex": ["/1": 2, "/2": 1, "/hidden": 1, "/hidden2": 1, "/other": 1, "/none": 1], "claude": ["/1": 1]],
+        accounts: [failed, mk("/2", "a")]) { mails[$0 + ":" + $1] }
+    check(assigned == ["codex:/1": 3, "codex:/2": 2])
     // id は「サービス:フォルダ」。同じフォルダを両サービスに書いても別になる
     check(Account(provider: "claude", dir: "/x", env: [:]).id == "claude:/x" && Account(provider: "codex", dir: "/x", env: [:]).id == "codex:/x")
     // 保存済みの並び・開閉の読み替え: "/" で始まる古い形式だけ、そのパスを dir に持つ id へ（両サービスにあれば両方）。該当が無い値は残す
@@ -94,7 +100,8 @@ func selfTest() {
     print("selftest ok")
 }
 
-// accounts.json の扱い。本物の ~/.config/usagebar は触らず、一時フォルダのファイルを引数で渡す
+// accounts.json（人が編集。アプリは書かない）と discovered.json（アプリが書く）の扱い。
+// 本物の ~/.config/usagebar と ~/Library/Application Support/ai-usage-bar は触らず、一時フォルダのファイルを引数で渡す
 func selfTestConfig() {
     let fm = FileManager.default
     let base = NSTemporaryDirectory() + "usagebar-selftest-" + UUID().uuidString
@@ -106,57 +113,83 @@ func selfTestConfig() {
         return dir
     }
     func saved(_ file: String) -> [String: [String]] { try! JSONDecoder().decode([String: [String]].self, from: Data(contentsOf: URL(fileURLWithPath: file))) }
+    func bytes(_ file: String) -> Data { try! Data(contentsOf: URL(fileURLWithPath: file)) }
+    func write(_ file: String, _ text: String) { try! Data(text.utf8).write(to: URL(fileURLWithPath: file)) }
     let home = fm.homeDirectoryForCurrentUser.path
     let claudeHome = defaultDir["claude"]!, codexHome = defaultDir["codex"]!
-    let a = loginDir("a"), b = loginDir("b")
+    let a = loginDir("a"), b = loginDir("b"), noLogin = loginDir("nologin", login: false)
 
-    // 無いとき: 既定値＋動いているセッションのフォルダで作る（フォルダごと作る）
-    let missing = base + "/new/accounts.json"
-    let created = discover(running: ["claude": [a: 1]], file: missing)
-    check(created.configError == nil && saved(missing) == ["claude": [claudeHome, a], "codex": [codexHome]])
+    // どちらのファイルも無いとき: 既定値だけを使い、何も作らない（accounts.json も、フォルダも）。見つけたフォルダは discovered.json へ
+    let config = base + "/new/accounts.json", found = base + "/app/discovered.json"
+    let plain = discover(running: [:], file: config, discoveredFile: found)
+    check(plain.configError == nil && plain.accounts.map(\.id) == ["codex:" + codexHome, "claude:" + claudeHome])
+    check(!fm.fileExists(atPath: base + "/new") && !fm.fileExists(atPath: base + "/app"))
+    let created = discover(running: ["claude": [a: 1, noLogin: 1]], file: config, discoveredFile: found)
+    check(created.configError == nil && saved(found) == ["claude": [a]])
+    check(!fm.fileExists(atPath: base + "/new") && !fm.fileExists(atPath: config + ".lock"))
     check(created.accounts.map(\.id) == ["codex:" + codexHome, "claude:" + claudeHome, "claude:" + a])
     check(created.accounts[2].env == ["CLAUDE_CONFIG_DIR": a] && created.accounts[1].env.isEmpty)
 
-    // あるのに壊れている・型が違うとき: 書き込まず、既定値＋セッションのフォルダを出して、理由を返す
+    // accounts.json があるとき: バイト単位で不変。手で書いたチルダと重複は 1 つにまとめ、別サービスなら別のアカウント。
+    // 見つけたフォルダのうち accounts.json に無いものだけが discovered.json に入る
+    let ok = base + "/ok.json", okFound = base + "/ok-discovered.json"
+    write(ok, #"{"claude":["~/c1","~/c1","\#(a)"],"codex":["\#(a)"]}"#)
+    let okBytes = bytes(ok)
+    let merged = discover(running: ["claude": [a: 1, b: 1, noLogin: 1]], file: ok, discoveredFile: okFound)
+    check(merged.configError == nil && saved(okFound) == ["claude": [b]] && bytes(ok) == okBytes)
+    check(merged.accounts.map(\.id) == ["codex:" + a, "claude:" + home + "/c1", "claude:" + a, "claude:" + b])
+    let foundBytes = bytes(okFound)
+    _ = discover(running: ["claude": [a: 1, b: 1]], file: ok, discoveredFile: okFound)
+    check(bytes(okFound) == foundBytes && bytes(ok) == okBytes)   // 足すものが無ければ書き直さない
+
+    // 両方にあるフォルダは 1 つにまとまり、discovered.json の中の重複も 1 つ。並びは accounts.json が先
+    write(okFound, #"{"claude":["\#(b)","\#(a)","\#(b)"]}"#)
+    let both = discover(running: ["claude": [a: 1, b: 1]], file: ok, discoveredFile: okFound)
+    check(both.accounts.map(\.id) == ["codex:" + a, "claude:" + home + "/c1", "claude:" + a, "claude:" + b])
+    check(bytes(ok) == okBytes && saved(okFound) == ["claude": [b, a, b]])
+
+    // accounts.json が壊れている・型が違うとき: 書かず、既定値で理由を返す。discovered.json は書いてよい
     for text in ["{oops", #"{"claude": "x"}"#, ""] {
-        let broken = loginDir("broken").appending("/accounts.json")
+        let broken = loginDir("broken").appending("/accounts.json"), brokenFound = broken + ".found"
         fm.createFile(atPath: broken, contents: Data(text.utf8))
-        let result = discover(running: ["claude": [a: 1], "codex": [b: 1]], file: broken)
-        check(result.configError?.isEmpty == false)
+        let result = discover(running: ["claude": [a: 1], "codex": [b: 1]], file: broken, discoveredFile: brokenFound)
+        check(result.configError?.hasPrefix("accounts.json を読めない") == true && !(result.configError?.contains("discovered.json") ?? true))
         check(try! String(contentsOfFile: broken, encoding: .utf8) == text && !fm.fileExists(atPath: broken + ".lock"))
+        check(saved(brokenFound) == ["claude": [a], "codex": [b]])
         check(result.accounts.map(\.id) == ["codex:" + codexHome, "codex:" + b, "claude:" + claudeHome, "claude:" + a])
     }
 
-    // 読めるとき: 無いフォルダだけ足し、手で書いたチルダは残す。同じサービスの同じパスは 1 つ、別サービスなら別のアカウント
-    let ok = base + "/ok.json"
-    try! Data(#"{"claude":["~/c1","~/c1","\#(a)"],"codex":["\#(a)"]}"#.utf8).write(to: URL(fileURLWithPath: ok))
-    let noLogin = loginDir("nologin", login: false)
-    let merged = discover(running: ["claude": [a: 1, b: 1, noLogin: 1]], file: ok)
-    check(merged.configError == nil && saved(ok) == ["claude": ["~/c1", "~/c1", a, b], "codex": [a]])
-    check(merged.accounts.map(\.id) == ["codex:" + a, "claude:" + home + "/c1", "claude:" + a, "claude:" + b])
-    let before = try! Data(contentsOf: URL(fileURLWithPath: ok))
-    _ = discover(running: ["claude": [a: 1, b: 1]], file: ok)
-    check(try! Data(contentsOf: URL(fileURLWithPath: ok)) == before)   // 足すものが無ければ書き直さない
+    // discovered.json が壊れているとき: 上書きせず無視し（見つけたフォルダはメモリ上でだけ足す）、どちらのファイルか分かる理由を返す
+    for text in ["{oops", #"{"claude": "x"}"#, ""] {
+        let brokenFound = loginDir("brokenfound").appending("/discovered.json")
+        fm.createFile(atPath: brokenFound, contents: Data(text.utf8))
+        let result = discover(running: ["claude": [a: 1]], file: ok, discoveredFile: brokenFound)
+        check(result.configError?.hasPrefix("discovered.json を読めない") == true && !(result.configError?.contains("accounts.json") ?? true))
+        check(try! String(contentsOfFile: brokenFound, encoding: .utf8) == text && bytes(ok) == okBytes)
+        check(result.accounts.map(\.id) == ["codex:" + a, "claude:" + home + "/c1", "claude:" + a])
+        let memoryOnly = discover(running: ["claude": [b: 1]], file: ok, discoveredFile: brokenFound)
+        check(memoryOnly.accounts.last?.id == "claude:" + b && (try! String(contentsOfFile: brokenFound, encoding: .utf8)) == text)
+    }
 
-    // ロックの待ち中に手編集されても、読み直して残す
-    let racy = base + "/racy.json"
-    try! Data(#"{"claude":["/m1"]}"#.utf8).write(to: URL(fileURLWithPath: racy))
+    // ロックの待ち中に別プロセスが書いても、読み直して残す
+    let none = base + "/none.json", racy = base + "/racy.json"
+    write(racy, #"{"claude":["/m1"]}"#)
     let lock = open(racy + ".lock", O_CREAT | O_RDWR, 0o600)
     flock(lock, LOCK_EX)
     let done = DispatchSemaphore(value: 0)
-    DispatchQueue.global().async { _ = discover(running: ["claude": [a: 1]], file: racy); done.signal() }
+    DispatchQueue.global().async { _ = discover(running: ["claude": [a: 1]], file: none, discoveredFile: racy); done.signal() }
     usleep(300_000)
     check(done.wait(timeout: .now()) == .timedOut)   // ロックが外れるまで書き込みに進まない
-    try! Data(#"{"claude":["/m1","/m2"]}"#.utf8).write(to: URL(fileURLWithPath: racy))
+    write(racy, #"{"claude":["/m1","/m2"]}"#)
     close(lock)
     check(done.wait(timeout: .now() + 5) == .success && saved(racy) == ["claude": ["/m1", "/m2", a]])
     // 待っている間に壊されたら、読み直した結果が壊れているので書かない
     let lock2 = open(racy + ".lock", O_CREAT | O_RDWR, 0o600)
     flock(lock2, LOCK_EX)
     let done2 = DispatchSemaphore(value: 0)
-    DispatchQueue.global().async { _ = discover(running: ["claude": [b: 1]], file: racy); done2.signal() }
+    DispatchQueue.global().async { _ = discover(running: ["claude": [b: 1]], file: none, discoveredFile: racy); done2.signal() }
     usleep(300_000)
-    try! Data("{oops".utf8).write(to: URL(fileURLWithPath: racy))
+    write(racy, "{oops")
     close(lock2)
     check(done2.wait(timeout: .now() + 5) == .success && (try! String(contentsOfFile: racy, encoding: .utf8)) == "{oops")
 }
@@ -176,6 +209,30 @@ func selfTestLineClient() {
     check(Date().timeIntervalSince(reading) < 2)
     let closingSilent = Date(); silent.close()
     check(Date().timeIntervalSince(closingSilent) < 4)
+
+    // 子孫: SIGTERM を無視して黙る子が孫を起動していても、close のあとに孫が残らない（SIGTERM の無視は孫にも引き継がれるので SIGKILL まで届く）
+    func grandchild(_ script: String) -> (client: LineClient, pid: pid_t) {
+        let file = NSTemporaryDirectory() + "usagebar-selftest-pid-" + UUID().uuidString
+        let client = try! LineClient("/bin/sh", ["-c", script, "sh", file], env: env)
+        for _ in 0..<50 {
+            if let text = try? String(contentsOfFile: file, encoding: .utf8), let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)) { return (client, pid) }
+            usleep(100_000)
+        }
+        check(false); fatalError()
+    }
+    func gone(_ pid: pid_t) -> Bool {
+        for _ in 0..<20 { if kill(pid, 0) != 0 { return true }; usleep(50_000) }
+        return false
+    }
+    let stubborn = grandchild(#"trap "" TERM; sleep 30 & echo $! > "$1"; sleep 30"#)
+    check(kill(stubborn.pid, 0) == 0)
+    stubborn.client.close()
+    check(gone(stubborn.pid))
+    // 直接の子が自分で終わる通常の場合は、子孫に何もしない
+    let normal = grandchild(#"sleep 30 & echo $! > "$1"; cat"#)
+    normal.client.close()
+    check(kill(normal.pid, 0) == 0)
+    kill(normal.pid, SIGKILL)
 }
 
 func live() async {
@@ -185,12 +242,13 @@ func live() async {
     // アプリ（Store.refresh）と同じ収集処理と、取得後にもう一度検出したセッション数
     let collected = await collect(running: running)
     let accounts = collected.accounts
-    let sessions = sessionsByEmail(runningDirs(), accounts: accounts, cache: EmailCache())
-    if let error = collected.configError { print("accounts.json を読めない:", error) }
+    let emails = EmailCache()
+    let sessions = sessionsByAccount(runningDirs(), accounts: accounts) { emails.email(provider: $0, dir: $1) }
+    if let error = collected.configError { print(error) }
     print("accounts: \(collected.listed) -> \(accounts.count) after dedupe, ok: \(accounts.filter { $0.usage != nil }.count)")
     for account in accounts {
         let used = account.usage?.main?.usedPercent.map { "\(Int($0))%" } ?? "-"
-        let count = account.usage?.accountEmail.map { sessions[account.provider + ":" + $0] ?? 0 } ?? 0
+        let count = sessions[account.id] ?? 0
         print(account.provider, (account.dir as NSString).lastPathComponent == "home" ? String(account.dir.suffix(44).prefix(8)) : account.dir,
               account.usage?.accountEmail ?? "?", account.usage?.loginMethod ?? "?", used, "sessions=\(count)", account.error ?? "")
     }
