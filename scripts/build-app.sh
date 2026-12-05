@@ -2,9 +2,12 @@
 # AIUsageBar.app を組み立てて SelfTest を流す。作り直すときもこのスクリプトを流すだけでよい。
 # 使い方: scripts/build-app.sh [出力先の .app]（既定は ~/Applications/AIUsageBar.app。環境変数 APP_DEST でも指定できる）
 set -e
+# 相対パスは、リポジトリへ cd する前に、呼び出し元を基準に絶対パスへ直す
+APP_ARG="${1:-$APP_DEST}"
+[[ -n "$APP_ARG" ]] && APP_ARG="${APP_ARG:a}"
 cd "${0:A:h}/.."
 source scripts/config.sh
-APP="${1:-${APP_DEST:-$APP_DEFAULT_DEST}}"
+APP="${APP_ARG:-$APP_DEFAULT_DEST}"
 
 swift build -c release
 BIN="$(swift build -c release --show-bin-path)"

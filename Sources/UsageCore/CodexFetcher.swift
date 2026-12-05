@@ -4,17 +4,30 @@ import Foundation
 // account/read と account/rateLimits/read の result から作る。枠の種類は位置ではなく窓の長さで見分ける
 public func parseCodex(account: JSON?, limits: JSON) -> Usage? {
     guard let rateLimits = limits["rateLimits"] as? JSON else { return nil }
+    func rateWindow(_ w: JSON) -> RateWindow {
+        RateWindow(usedPercent: (w["usedPercent"] as? NSNumber)?.doubleValue,
+                   resetsAt: (w["resetsAt"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) },
+                   windowMinutes: (w["windowDurationMins"] as? NSNumber)?.intValue)
+    }
     var five: RateWindow?, week: RateWindow?, extras: [ExtraWindow] = []
     for key in ["primary", "secondary"] {
         guard let w = rateLimits[key] as? JSON else { continue }
-        let minutes = (w["windowDurationMins"] as? NSNumber)?.intValue
-        let window = RateWindow(usedPercent: (w["usedPercent"] as? NSNumber)?.doubleValue,
-                                resetsAt: (w["resetsAt"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) },
-                                windowMinutes: minutes)
-        switch minutes {
+        let window = rateWindow(w)
+        switch window.windowMinutes {
         case 300: five = window
         case 10080: week = window
         default: extras.append(ExtraWindow(title: windowTitle(window), window: window))
+        }
+    }
+    // 標準の枠と別の limitId（モデル別など）は、そのまま詳細に足す。タイトルは「枠の名前・窓の長さ」
+    let byId = limits["rateLimitsByLimitId"] as? JSON ?? [:]
+    for id in byId.keys.sorted() where id != (rateLimits["limitId"] as? String) {
+        guard let entry = byId[id] as? JSON else { continue }
+        let name = (entry["limitName"] as? String) ?? id
+        for key in ["primary", "secondary"] {
+            guard let w = entry[key] as? JSON else { continue }
+            let window = rateWindow(w)
+            extras.append(ExtraWindow(title: name + "・" + windowTitle(window), window: window))
         }
     }
     let info = account?["account"] as? JSON

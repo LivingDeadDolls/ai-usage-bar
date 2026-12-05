@@ -56,13 +56,15 @@ public func windowTitle(_ window: RateWindow) -> String {
 }
 
 public struct Account: Identifiable, Equatable, Sendable {
-    public let id: String          // 設定フォルダ
     public let provider: String    // claude / codex
+    public let dir: String         // 設定フォルダ
     public let env: [String: String]
     public var usage: Usage?
     public var error: String?
+    // 同じフォルダを両サービスに書いても別のアカウントになるよう、サービス名を付ける
+    public var id: String { provider + ":" + dir }
 
-    public init(id: String, provider: String, env: [String: String], usage: Usage? = nil, error: String? = nil) {
-        self.id = id; self.provider = provider; self.env = env; self.usage = usage; self.error = error
+    public init(provider: String, dir: String, env: [String: String], usage: Usage? = nil, error: String? = nil) {
+        self.provider = provider; self.dir = dir; self.env = env; self.usage = usage; self.error = error
     }
 }

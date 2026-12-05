@@ -5,7 +5,7 @@ import UsageCore
 struct Card: View {
     let account: Account
     var sessions = 0   // このアカウントで動いているセッションの数
-    @AppStorage("expanded") var expanded = ""   // 折りたたみを開いているアカウント（設定フォルダを改行で区切る）
+    @AppStorage("expanded") var expanded = ""   // 折りたたみを開いているアカウント（id を改行で区切る）
     var body: some View {
         let active = sessions > 0
         VStack(alignment: .leading, spacing: 6) {
@@ -16,7 +16,7 @@ struct Card: View {
                         .foregroundStyle(team ? Color.purple : Color.gray).font(.system(size: 11))
                         .frame(width: 22).help(team ? "Team" : plan.capitalized)
                 }
-                Text(account.usage?.accountEmail ?? (account.id as NSString).abbreviatingWithTildeInPath)
+                Text(account.usage?.accountEmail ?? (account.dir as NSString).abbreviatingWithTildeInPath)
                     .font(.system(size: 12, weight: .semibold)).lineLimit(1).truncationMode(.head)
                 if active {
                     Text("使用中 \(sessions)").font(.system(size: 9, weight: .bold)).foregroundStyle(.white)

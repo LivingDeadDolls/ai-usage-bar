@@ -4,7 +4,7 @@ import UsageCore
 
 struct MenuLabel: View {
     let cols: [(String, [Account])]
-    var active: Set<String> = []   // セッションが動いているアカウント（設定フォルダ）
+    var active: Set<String> = []   // セッションが動いているアカウントの id
     var body: some View {
         HStack(spacing: 3) {
             ForEach(cols, id: \.0) { provider, accounts in

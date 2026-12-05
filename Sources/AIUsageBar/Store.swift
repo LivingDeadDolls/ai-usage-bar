@@ -3,11 +3,12 @@ import AppKit
 import UsageCore
 
 @MainActor final class Store: ObservableObject {
-    @Published var accounts = discover(running: [:])
+    @Published var accounts: [Account]
+    @Published var configError: String?   // accounts.json が読めないときの理由。パネルの見出しの下に出す
     @Published var sessions: [String: Int] = [:]   // 「provider:メール」→ 動いているセッションの数
     @Published var loading = false
     @Published var updated: Date?
-    // ドラッグで決めた並び（プロファイルのフォルダの配列）。載っていないアカウントはメール順で後ろに付く
+    // ドラッグで決めた並び（アカウントの id の配列）。載っていないアカウントはメール順で後ろに付く
     @Published var order = UserDefaults.standard.stringArray(forKey: "order") ?? []
     private let emails = EmailCache()
 
@@ -16,9 +17,8 @@ import UsageCore
     }
 
     // 値が同じときは代入しない。@Published は代入のたびに画面（メニューバーの画像も）を描き直すため
-    func updateSessions() { updateSessions(running: runningDirs()) }
-    private func updateSessions(running: Running) {
-        let latest = sessionsByEmail(running, accounts: accounts, cache: emails)
+    func updateSessions() {
+        let latest = sessionsByEmail(runningDirs(), accounts: accounts, cache: emails)
         if latest != sessions { sessions = latest }
     }
 
@@ -33,7 +33,19 @@ import UsageCore
         UserDefaults.standard.set(order, forKey: "order")
     }
 
+    // 並び順と詳細の開閉は、以前はフォルダのパスで保存していた。アカウントの id へ一度だけ読み替える
+    private func migrateStoredIDs() {
+        let migrated = migrateIDs(order, accounts: accounts)
+        if migrated != order { order = migrated; UserDefaults.standard.set(order, forKey: "order") }
+        let expanded = (UserDefaults.standard.string(forKey: "expanded") ?? "").split(separator: "\n").map(String.init)
+        let renamed = migrateIDs(expanded, accounts: accounts)
+        if renamed != expanded { UserDefaults.standard.set(renamed.joined(separator: "\n"), forKey: "expanded") }
+    }
+
     init() {
+        let found = discover(running: [:])
+        accounts = found.accounts; configError = found.configError
+        migrateStoredIDs()
         Task { await refresh() }
         // 更新は急がないので、システムがほかの処理とまとめて起こせるよう tolerance を付ける
         let refreshTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { _ in Task { @MainActor in await self.refresh() } }
@@ -53,16 +65,11 @@ import UsageCore
     func refresh() async {
         guard !loading else { return }
         loading = true
-        let running = runningDirs()
-        let list = discover(running: running)
-        let fetched = await withTaskGroup(of: Account.self) { group in
-            for account in list { group.addTask { await fetch(account) } }
-            var result: [String: Account] = [:]; for await account in group { result[account.id] = account }
-            return result
-        }
-        let latest = dedupe(list.compactMap { fetched[$0.id] })
-        if latest != accounts { accounts = latest }
-        updateSessions(running: running)
+        let collected = await collect(running: runningDirs())
+        if collected.accounts != accounts { accounts = collected.accounts }
+        if collected.configError != configError { configError = collected.configError }
+        // 取得に数秒かかる間に 30 秒の判定やパネルの表示が新しい結果を入れているので、取得前の検出は使わず、もう一度検出する
+        updateSessions()
         updated = Date(); loading = false
     }
 }

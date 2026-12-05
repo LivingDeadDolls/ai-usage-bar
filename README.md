@@ -40,16 +40,18 @@ rm -r ~/Applications/AIUsageBar.app
 }
 ```
 
-ファイルが無ければ、既定の `~/.claude` と `~/.codex` だけで作る。動いている `claude` や `codex` のセッションが一覧に無い設定フォルダを使っていれば、そのフォルダを自動で書き足す（ログイン情報のあるフォルダに限る）。同じアカウントが 2 つのフォルダにあるときは、一覧で先に書かれたほうだけを表示する。
+ファイルが無ければ、既定の `~/.claude` と `~/.codex` だけで作る。動いている `claude` や `codex` のセッションが一覧に無い設定フォルダを使っていれば、そのフォルダを自動で書き足す（ログイン情報のあるフォルダに限る）。書き足すときは `accounts.json.lock` で排他してから読み直すので、手で編集した内容は失われない。同じサービスに同じフォルダを 2 回書いたときは 1 つにまとめる。同じアカウントが 2 つのフォルダにあるときは、一覧で先に書かれたほうだけを表示する。
+
+ファイルがあるのに読めない（JSON が壊れている、型が違う）ときは、書き込みを一切しない。既定のフォルダと動いているセッションのフォルダだけを表示し、パネルの見出しの下に赤字で「accounts.json を読めない: 理由」を出す。
 
 ## 仕組み
 
 値は 5 分ごとに、各設定フォルダで CLI を起動して聞く。どちらもモデルへの要求を送らないので、トークンは消費しない。
 
 - **Claude Code**: `claude -p` を入出力とも stream-json で起動し、制御要求 `initialize`（メールとプラン）と `get_usage`（上限）を送る。利用者の SessionStart フックが 5 分ごとに動かないよう `disableAllHooks` を指定し、`--no-session-persistence` で会話の記録も残さない。
-- **Codex**: `codex app-server` を起動し、JSON-RPC で `account/read` と `account/rateLimits/read` を呼ぶ。枠の種類は、返ってくる位置ではなく窓の長さ（300 分・10080 分・月単位）で見分ける。
+- **Codex**: `codex app-server` を起動し、JSON-RPC で `account/read` と `account/rateLimits/read` を呼ぶ。枠の種類は、返ってくる位置ではなく窓の長さ（300 分・10080 分・月単位）で見分ける。`rateLimitsByLimitId` に標準と別の枠があれば、「枠の名前・窓の長さ」のタイトルで詳細に足す。
 
-「使用中」の判定は 30 秒ごとに行う。外部コマンドは起動せず、`proc_listallpids` で `claude` と `codex` のプロセスを探し、その環境変数（`KERN_PROCARGS2`）から設定フォルダを読む。設定フォルダからは、ログイン情報（Claude は `.claude.json`、Codex は `auth.json`）に書かれたメールを読み、カードと突き合わせる。
+「使用中」の判定は 30 秒ごとに行う。外部コマンドは起動せず、`proc_listallpids` で `claude` と `codex` のプロセスを探し、その環境変数（`KERN_PROCARGS2`）から設定フォルダを読む。取得のために起動した子には `AI_USAGE_BAR_PROBE=1` を付け、数えない。設定フォルダからは、ログイン情報（Claude は `.claude.json`、Codex は `auth.json`）に書かれたメールを読み、カードと突き合わせる。
 
 どちらの取得方法も、安定版として公開された仕組みではない（Claude の `get_usage` は SDK の制御要求、Codex の app-server は実験的な機能）。CLI の更新で形が変わると、カードにエラーが出る。
 

@@ -35,6 +35,8 @@ public func parseProcArgs(_ bytes: [UInt8]) -> ProcInfo? {
 public func countRunning(_ processes: [ProcInfo]) -> Running {
     var result: Running = [:]
     for process in processes {
+        // 取得用に fetch が起動した子は、使用中に数えない
+        if process.env.contains(where: { $0.hasPrefix(probeKey + "=") }) { continue }
         let names = [process.argv.first, process.exec].compactMap { $0.map { ($0 as NSString).lastPathComponent } }
         guard let provider = names.first(where: { envKey[$0] != nil }), let key = envKey[provider] else { continue }
         let dir = process.env.first { $0.hasPrefix(key + "=") }.map { String($0.dropFirst(key.count + 1)) }
@@ -109,7 +111,7 @@ public final class EmailCache {
 // 動いているセッションの数を「provider:メール」ごとに数える。取得済みのアカウントのフォルダはファイルを読まずに済ませる
 public func sessionsByEmail(_ running: Running, accounts: [Account], cache: EmailCache) -> [String: Int] {
     var known: [String: String] = [:]
-    for account in accounts { if let email = account.usage?.accountEmail { known[account.provider + ":" + account.id] = email } }
+    for account in accounts { if let email = account.usage?.accountEmail { known[account.provider + ":" + account.dir] = email } }
     var result: [String: Int] = [:]
     for (provider, dirs) in running {
         for (dir, count) in dirs {
