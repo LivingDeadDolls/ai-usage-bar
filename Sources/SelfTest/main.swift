@@ -89,6 +89,12 @@ func selfTest() {
         ["codex": ["/1": 2, "/2": 1, "/hidden": 1, "/hidden2": 1, "/other": 1, "/none": 1], "claude": ["/1": 1]],
         accounts: [failed, mk("/2", "a")]) { mails[$0 + ":" + $1] }
     check(assigned == ["codex:/1": 3, "codex:/2": 2])
+    // リンクと実体は同じフォルダ: どちらで動いていても同じアカウントに数える
+    let realDir = NSTemporaryDirectory() + "usagebar-selftest-link-" + UUID().uuidString
+    try! FileManager.default.createDirectory(atPath: realDir, withIntermediateDirectories: true)
+    let linkDir = realDir + "-link"
+    try! FileManager.default.createSymbolicLink(atPath: linkDir, withDestinationPath: realDir)
+    check(sessionsByAccount(["codex": [linkDir: 1, realDir: 2]], accounts: [mk(realDir, "a")]) { _, _ in nil } == ["codex:" + realDir: 3])
     // id は「サービス:フォルダ」。同じフォルダを両サービスに書いても別になる
     check(Account(provider: "claude", dir: "/x", env: [:]).id == "claude:/x" && Account(provider: "codex", dir: "/x", env: [:]).id == "codex:/x")
     // 保存済みの並び・開閉の読み替え: "/" で始まる古い形式だけ、そのパスを dir に持つ id へ（両サービスにあれば両方）。該当が無い値は残す
@@ -193,6 +199,25 @@ func selfTestConfig() {
     write(ex, #"{"claude":["\#(a)"],"exclude":"x"}"#)
     check(discover(running: [:], file: ex, discoveredFile: exOnly).configError?.hasPrefix("accounts.json を読めない") == true)
 
+    // 別名のパス（シンボリックリンク）: 照合は正規化後の実体で行う。Account.dir と保存する値は元の文字列のまま
+    let real = loginDir("real"), link = base + "/link"
+    try! fm.createSymbolicLink(atPath: link, withDestinationPath: real)
+    let aliasFound = base + "/alias-discovered.json"
+    write(ex, #"{"claude":["\#(a)"],"exclude":["\#(real)/"]}"#)   // 末尾の "/" も同じ
+    let viaLink = discover(running: ["claude": [link: 1]], file: ex, discoveredFile: aliasFound)
+    check(viaLink.configError == nil && viaLink.accounts.map(\.id) == ["claude:" + a] && !fm.fileExists(atPath: aliasFound))
+    write(ex, #"{"claude":["\#(a)"],"exclude":["\#(link)"]}"#)
+    let viaReal = discover(running: ["claude": [real: 1]], file: ex, discoveredFile: aliasFound)
+    check(viaReal.accounts.map(\.id) == ["claude:" + a] && !fm.fileExists(atPath: aliasFound))
+    write(ex, #"{"claude":["\#(link)"]}"#)   // accounts.json にリンク側、動いているセッションに実体側: 1 つにまとまる
+    let linkListed = discover(running: ["claude": [real: 1]], file: ex, discoveredFile: aliasFound)
+    check(linkListed.accounts.map(\.id) == ["claude:" + link] && !fm.fileExists(atPath: aliasFound))
+    write(ex, #"{"claude":["\#(link)","\#(real)"]}"#)
+    check(discover(running: [:], file: ex, discoveredFile: aliasFound).accounts.map(\.id) == ["claude:" + link])
+    let aliasPair = base + "/alias-pair.json"   // 別名が両方動いていても discovered.json には 1 つだけ
+    let pair = discover(running: ["claude": [link: 1, real: 1]], file: none, discoveredFile: aliasPair)
+    check(saved(aliasPair)["claude"]?.count == 1 && pair.accounts.count == 3)
+
     // ロックファイルを開けない（場所がディレクトリ）とき: discovered.json は作らない・変えない。見つけたフォルダはその回だけ返し、理由も返す
     let blockedFile = base + "/blocked.json"
     try! fm.createDirectory(atPath: blockedFile + ".lock", withIntermediateDirectories: true)
@@ -204,6 +229,16 @@ func selfTestConfig() {
     let blocked2 = discover(running: ["claude": [a: 1]], file: none, discoveredFile: blockedFile)
     check(bytes(blockedFile) == blockedBytes && blocked2.configError?.hasPrefix("discovered.json を保存できない") == true)
     check(blocked2.accounts.map(\.id) == ["codex:" + codexHome, "claude:" + claudeHome, "claude:/m1", "claude:" + a])
+
+    // ロックは取れたが書き込めない（置き場所のフォルダが書き込み不可）とき: 変えず、見つけたフォルダはその回だけ返し、理由も返す
+    let readonly = base + "/readonly"
+    try! fm.createDirectory(atPath: readonly, withIntermediateDirectories: true)
+    fm.createFile(atPath: readonly + "/discovered.json.lock", contents: nil)   // ロックだけは取れるように先に作る
+    try! fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: readonly)
+    let unwritable = discover(running: ["claude": [a: 1]], file: none, discoveredFile: readonly + "/discovered.json")
+    try! fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: readonly)
+    check(!fm.fileExists(atPath: readonly + "/discovered.json") && unwritable.configError?.hasPrefix("discovered.json を保存できない: ") == true)
+    check(unwritable.accounts.map(\.id) == ["codex:" + codexHome, "claude:" + claudeHome, "claude:" + a])
 
     // ロックの待ち中に別プロセスが書いても、読み直して残す
     let racy = base + "/racy.json"

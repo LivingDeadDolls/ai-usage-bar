@@ -39,13 +39,21 @@ func readSources(_ file: String) -> SourcesFile {
     } catch { return .broken(shortReason(error)) }
 }
 
-// 動いているセッションのフォルダのうち、一覧にも exclude にも無くてログイン情報があるもの（Claude は .claude.json、Codex は auth.json）
+// フォルダの照合用の形（チルダ展開 → シンボリックリンクの解決 → 末尾の "/" を落とす）。別名のパスを同じフォルダとして比べるためで、
+// CLI に渡す値と保存する値には使わない（元の文字列のまま）
+func normalizePath(_ path: String) -> String {
+    URL(fileURLWithPath: (path as NSString).expandingTildeInPath).resolvingSymlinksInPath().path
+}
+
+// 動いているセッションのフォルダのうち、一覧にも exclude（正規化済み）にも無くてログイン情報があるもの（Claude は .claude.json、Codex は auth.json）。
+// 別名のパスが同時に動いていても 1 つだけ返す
 private func newLoginDirs(_ running: Running, in sources: [String: [String]], excluding exclude: Set<String>) -> [String: [String]] {
     var result: [String: [String]] = [:]
     for (provider, dirs) in running {
-        let known = (sources[provider] ?? []).map { ($0 as NSString).expandingTildeInPath } + exclude
+        var known = exclude.union((sources[provider] ?? []).map(normalizePath))
         let added = dirs.keys.sorted().filter {
-            !known.contains($0) && FileManager.default.fileExists(atPath: $0 + (provider == "claude" ? "/.claude.json" : "/auth.json"))
+            !known.contains(normalizePath($0)) && FileManager.default.fileExists(atPath: $0 + (provider == "claude" ? "/.claude.json" : "/auth.json"))
+                && known.insert(normalizePath($0)).inserted
         }
         if !added.isEmpty { result[provider] = added }
     }
@@ -64,7 +72,7 @@ private func unpack(_ state: SourcesFile, _ name: String) -> (dirs: [String: [St
 // 動いているセッションから見つけたフォルダを discovered.json へ足す。discovered.json はアプリ専用で、人が編集する accounts.json には書かない
 // （手編集と自動の書き込みが重なって失われないため）。exclude のフォルダは足さない。
 // 排他ロックの中で読み直し、無いフォルダだけ足して atomic に書く。読んでから書くまでに別プロセスが書いた内容を失わないよう、判定をやり直す。
-// 壊れている discovered.json は上書きしない。ロックを取れないときも書かない。どちらも見つけたフォルダはメモリ上でだけ足す
+// 壊れている discovered.json は上書きしない。ロックを取れないときも、書き込みに失敗したときも、見つけたフォルダはメモリ上でだけ足す
 private func updateDiscovered(_ file: String, known sources: [String: [String]], exclude: Set<String>, running: Running) -> (dirs: [String: [String]], error: String?) {
     func fresh(_ found: [String: [String]]) -> [String: [String]] {
         newLoginDirs(running, in: sources.merging(found) { $0 + $1 }, excluding: exclude)
@@ -75,20 +83,22 @@ private func updateDiscovered(_ file: String, known sources: [String: [String]],
     let first = unpack(readSources(file), "discovered.json")
     if fresh(first.dirs).isEmpty { return (first.dirs, first.error) }
     try? FileManager.default.createDirectory(atPath: (file as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-    func unsaved(_ reason: String) -> (dirs: [String: [String]], error: String?) {
-        (merged(first.dirs), first.error ?? "discovered.json を保存できない: \(reason)")
+    func unsaved(_ reason: String, from dirs: [String: [String]]) -> (dirs: [String: [String]], error: String?) {
+        (merged(dirs), first.error ?? "discovered.json を保存できない: \(reason)")
     }
     let lock = open(file + ".lock", O_CREAT | O_RDWR, 0o600)
-    guard lock >= 0 else { return unsaved("ロックファイルを開けない（\(String(cString: strerror(errno)))）") }
+    guard lock >= 0 else { return unsaved("ロックファイルを開けない（\(String(cString: strerror(errno)))）", from: first.dirs) }
     defer { close(lock) }   // close でロックも外れる
     while flock(lock, LOCK_EX) != 0 {
-        if errno != EINTR { return unsaved("ロックを取れない（\(String(cString: strerror(errno)))）") }
+        if errno != EINTR { return unsaved("ロックを取れない（\(String(cString: strerror(errno)))）", from: first.dirs) }
     }
     let (read, _, error) = unpack(readSources(file), "discovered.json")
     let dirs = merged(read)
     if dirs != read && error == nil {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        try? encoder.encode(dirs).write(to: URL(fileURLWithPath: file), options: .atomic)
+        do { try encoder.encode(dirs).write(to: URL(fileURLWithPath: file), options: .atomic) } catch {
+            return unsaved(error.localizedDescription, from: read)
+        }
     }
     return (dirs, error)
 }
@@ -104,13 +114,13 @@ public func discover(running: Running, file: String = configFile, discoveredFile
     var sources = defaultSources   // 無いときと壊れているときは既定値
     if case .ok(let saved, _) = state { sources = saved }
     let (_, excluded, configError) = unpack(state, "accounts.json")
-    let exclude = Set(excluded.map { ($0 as NSString).expandingTildeInPath })
+    let exclude = Set(excluded.map(normalizePath))
     let discovered = updateDiscovered(discoveredFile, known: sources, exclude: exclude, running: running)
     let errors = [configError, discovered.error].compactMap { $0 }
-    // 同じサービスの同じフォルダ（チルダ展開後）は 1 つにまとめ、exclude のフォルダは外す
+    // 同じサービスの同じフォルダ（チルダ展開・リンク解決後）は 1 つにまとめ、exclude のフォルダは外す。Account.dir は元の文字列（チルダ展開のみ）
     let accounts = ["codex", "claude"].flatMap { provider in
         var seen = exclude
-        return ((sources[provider] ?? []) + (discovered.dirs[provider] ?? [])).map { ($0 as NSString).expandingTildeInPath }.filter { seen.insert($0).inserted }.map { dir in
+        return ((sources[provider] ?? []) + (discovered.dirs[provider] ?? [])).map { ($0 as NSString).expandingTildeInPath }.filter { seen.insert(normalizePath($0)).inserted }.map { dir in
             Account(provider: provider, dir: dir, env: dir == defaultDir[provider] ? [:] : [envKey[provider]!: dir])
         }
     }
