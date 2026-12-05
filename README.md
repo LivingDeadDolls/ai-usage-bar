@@ -42,13 +42,23 @@ rm -r ~/Applications/AIUsageBar.app
 
 `accounts.json` は人が編集するファイルで、アプリは書き込まない（作ることもしない）。無ければ、既定の `~/.claude` と `~/.codex` をメモリ上で使う。同じサービスに同じフォルダを 2 回書いたときは 1 つにまとめる。同じアカウントが 2 つのフォルダにあるときは、一覧で先に書かれたほうだけを表示する。
 
-動いている `claude` や `codex` のセッションが一覧に無い設定フォルダを使っていれば、そのフォルダは別のファイル `~/Library/Application Support/ai-usage-bar/discovered.json` に自動で書き足す（ログイン情報のあるフォルダに限る。形は `accounts.json` と同じ）。書き足すときは `discovered.json.lock` で排他してから読み直す。表示は `accounts.json` の並びのあとに、`discovered.json` のうち `accounts.json` に無いフォルダを足したものになる。自動で見つけたフォルダを表示から外したいときは、`discovered.json` から消す（そのセッションがまだ動いていれば、次の更新でまた書き足される）。
+動いている `claude` や `codex` のセッションが一覧に無い設定フォルダを使っていれば、そのフォルダは別のファイル `~/Library/Application Support/ai-usage-bar/discovered.json` に自動で書き足す（ログイン情報のあるフォルダに限る。形は `accounts.json` と同じ）。書き足すときは `discovered.json.lock` で排他してから読み直す。表示は `accounts.json` の並びのあとに、`discovered.json` のうち `accounts.json` に無いフォルダを足したものになる。
 
-どちらかのファイルがあるのに読めない（JSON が壊れている、型が違う）ときは、そのファイルを上書きしない。パネルの見出しの下に赤字で「accounts.json を読めない: 理由」または「discovered.json を読めない: 理由」を出す。`accounts.json` が読めないときは既定のフォルダを使い、`discovered.json` が読めないときはそれを無視する（動いているセッションのフォルダは、その回だけメモリ上で足す）。
+`discovered.json` はアプリが管理するファイルなので、編集しない（手編集の保存が自動の書き込みと重なると、消した内容が戻ることがある）。自動で見つけたフォルダを表示から外したいときは、`accounts.json` の `exclude` に書く。`exclude` はサービスを問わず、フォルダのパス（`~` は展開する）で照合する。`exclude` に書いたフォルダは、`accounts.json` と `discovered.json` のどちらにあっても表示せず、`discovered.json` にも書き足さない。省略してよい。
+
+```json
+{
+  "claude" : [ "/Users/me/.claude" ],
+  "codex"  : [ "/Users/me/.codex" ],
+  "exclude" : [ "/Users/me/claude-work" ]
+}
+```
+
+どちらかのファイルがあるのに読めない（JSON が壊れている、型が違う）ときは、そのファイルを上書きしない。パネルの見出しの下に赤字で「accounts.json を読めない: 理由」または「discovered.json を読めない: 理由」を出す。`accounts.json` が読めないときは既定のフォルダを使い、`discovered.json` が読めないときはそれを無視する（動いているセッションのフォルダは、その回だけメモリ上で足す）。`discovered.json` のロックを取れないときも書き込まず、同じようにメモリ上で足して、「discovered.json を保存できない: 理由」を出す。
 
 ## 仕組み
 
-値は 5 分ごとに、各設定フォルダで CLI を起動して聞く。どちらもモデルへの要求を送らないので、トークンは消費しない。
+値は 5 分ごとに、各設定フォルダで CLI を起動して聞く。どちらもモデルへの要求を送らないので、トークンは消費しない。CLI は専用のプロセスグループで起動し、聞き終えたらグループごと止めるので、CLI が起動した補助プロセスも残らない。
 
 - **Claude Code**: `claude -p` を入出力とも stream-json で起動し、制御要求 `initialize`（メールとプラン）と `get_usage`（上限）を送る。利用者の SessionStart フックが 5 分ごとに動かないよう `disableAllHooks` を指定し、`--no-session-persistence` で会話の記録も残さない。
 - **Codex**: `codex app-server` を起動し、JSON-RPC で `account/read` と `account/rateLimits/read` を呼ぶ。枠の種類は、返ってくる位置ではなく窓の長さ（300 分・10080 分・月単位）で見分ける。`rateLimitsByLimitId` に標準と別の枠があれば、「枠の名前・窓の長さ」のタイトルで詳細に足す。

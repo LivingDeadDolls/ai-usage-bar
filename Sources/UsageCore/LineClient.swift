@@ -11,27 +11,60 @@ func which(_ name: String) -> String? {
 struct FetchError: LocalizedError { let errorDescription: String? }
 
 // 待っている応答以外の行（通知など）は読み飛ばす。
+// CLI は専用のプロセスグループで起動し、close はグループごと止める（直接の子が先に終わっても子孫が残らない）。
 // 期限（生成からの通算）を過ぎると read は nil を返し、close は子が SIGTERM を無視しても孫がパイプを握っていても戻る
 public final class LineClient {
-    let process = Process(), input = Pipe(), output = Pipe()
+    public let pid: pid_t   // プロセスグループの ID でもある
+    private let input: FileHandle, output: FileHandle   // 親側の端
+    private var reaped = false
     var buffer = Data()
     private let deadline: UInt64   // DispatchTime の uptimeNanoseconds
+    // パイプを作ってから子側の端を閉じるまでの間に、同時実行の別の spawn へ端が漏れないよう直列にする
+    private static let spawnLock = NSLock()
 
     public init(_ exe: String, _ args: [String], env: [String: String], cwd: String? = nil, timeout: Double = 20) throws {
         deadline = DispatchTime.now().uptimeNanoseconds + UInt64(timeout * 1_000_000_000)
-        process.executableURL = URL(fileURLWithPath: exe); process.arguments = args; process.environment = env
-        if let cwd { process.currentDirectoryURL = URL(fileURLWithPath: cwd) }
-        process.standardInput = input; process.standardOutput = output; process.standardError = FileHandle.nullDevice
-        try process.run()
+        Self.spawnLock.lock(); defer { Self.spawnLock.unlock() }
+        func fail(_ what: String, _ code: Int32) -> FetchError { FetchError(errorDescription: "\(what): \(String(cString: strerror(code)))") }
+        var toChild: [Int32] = [0, 0], fromChild: [Int32] = [0, 0]
+        guard pipe(&toChild) == 0 else { throw fail("pipe を作れない", errno) }
+        guard pipe(&fromChild) == 0 else {
+            let code = errno; Darwin.close(toChild[0]); Darwin.close(toChild[1])
+            throw fail("pipe を作れない", code)
+        }
+        // 子へは dup2 で 0 / 1 に渡すので、元の 4 本は exec で閉じる（dup2 先の FD_CLOEXEC は外れる）
+        for fd in toChild + fromChild { _ = fcntl(fd, F_SETFD, FD_CLOEXEC) }
+        var attr: posix_spawnattr_t?, actions: posix_spawn_file_actions_t?
+        posix_spawnattr_init(&attr); posix_spawn_file_actions_init(&actions)
+        defer { posix_spawnattr_destroy(&attr); posix_spawn_file_actions_destroy(&actions) }
+        posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETPGROUP))
+        posix_spawnattr_setpgroup(&attr, 0)   // 子が自分の PID のグループの長になる
+        posix_spawn_file_actions_adddup2(&actions, toChild[0], 0)
+        posix_spawn_file_actions_adddup2(&actions, fromChild[1], 1)
+        posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0)
+        if let cwd { posix_spawn_file_actions_addchdir_np(&actions, cwd) }
+        let argv = ([exe] + args).map { strdup($0) } + [nil]
+        let envp = env.map { strdup("\($0.key)=\($0.value)") } + [nil]
+        defer { argv.forEach { free($0) }; envp.forEach { free($0) } }
+        var child: pid_t = 0
+        let status = posix_spawn(&child, exe, &actions, &attr, argv, envp)
+        Darwin.close(toChild[0]); Darwin.close(fromChild[1])
+        guard status == 0 else {
+            Darwin.close(toChild[1]); Darwin.close(fromChild[0])
+            throw fail("\(exe) を起動できない", status)
+        }
+        pid = child
+        input = FileHandle(fileDescriptor: toChild[1], closeOnDealloc: true)
+        output = FileHandle(fileDescriptor: fromChild[0], closeOnDealloc: true)
     }
 
     public func send(_ object: JSON) throws {
         var data = try JSONSerialization.data(withJSONObject: object); data.append(10)
-        try input.fileHandleForWriting.write(contentsOf: data)
+        try input.write(contentsOf: data)
     }
 
     public func read(until match: (JSON) -> Bool) -> JSON? {
-        let fd = output.fileHandleForReading.fileDescriptor
+        let fd = output.fileDescriptor
         while true {
             if let newline = buffer.firstIndex(of: 10) {
                 let line = buffer[buffer.startIndex..<newline]
@@ -54,31 +87,32 @@ public final class LineClient {
         }
     }
 
-    // 入力を閉じると両 CLI とも自分で終わる（そのときは何もしない）。終わらなければ SIGTERM、それでも残れば SIGKILL で回収する。
-    // CLI が起動した補助プロセス（子孫）も同じ順で止める。子が死ぬと子孫の親が 1 に付け替わって辿れなくなるので、SIGTERM の前に集める
+    // 入力を閉じると両 CLI とも自分で終わる。そのあと、直接の子が終わっていても生きていても、グループ全体へ SIGTERM、
+    // 1 秒待って残れば SIGKILL を送る。正常に終わったあとに残る CLI の補助プロセスも不要なので止めてよい。
+    // 直接の子は必ず waitpid で回収する（回収前のゾンビはグループに残って見えるので、待つ間も回収を試す）
     public func close() {
-        try? input.fileHandleForWriting.close()
-        waitForExit(seconds: 1)
-        if process.isRunning {
-            let descendants = descendantPIDs(of: process.processIdentifier)
-            process.terminate(); descendants.forEach { kill($0, SIGTERM) }
-            waitForExit(seconds: 1)
-            descendants.forEach { kill($0, SIGKILL) }   // 既に終わっていれば ESRCH で何も起きない
-            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
-        }
-        process.waitUntilExit()   // SIGKILL のあとなら戻る
-        try? output.fileHandleForReading.close()
+        try? input.close()
+        waitUntil(seconds: 1) { reap() }
+        kill(-pid, SIGTERM)
+        if !waitUntil(seconds: 1, { reap() && groupGone() }) { kill(-pid, SIGKILL) }
+        waitUntil(seconds: 1) { reap() }   // SIGKILL のあとなら戻る
+        try? output.close()
     }
 
-    // shortcut: 1 つの親につき 256 子まで見る。CLI の補助プロセスはそこまで増えない
-    func descendantPIDs(of pid: pid_t) -> [pid_t] {
-        var pids = [pid_t](repeating: 0, count: 256)
-        let count = Int(proc_listchildpids(pid, &pids, Int32(pids.count * MemoryLayout<pid_t>.stride)))
-        let children = pids.prefix(max(0, count)).filter { $0 > 0 }
-        return children + children.flatMap { descendantPIDs(of: $0) }
+    private func groupGone() -> Bool { kill(-pid, 0) != 0 && errno == ESRCH }
+
+    // 直接の子を回収できた（または既に回収済み）なら true
+    private func reap() -> Bool {
+        if reaped { return true }
+        var status: Int32 = 0
+        let result = waitpid(pid, &status, WNOHANG)
+        if result == pid || (result < 0 && errno != EINTR) { reaped = true }
+        return reaped
     }
 
-    private func waitForExit(seconds: Int) {
-        for _ in 0..<(seconds * 10) where process.isRunning { usleep(100_000) }
+    @discardableResult
+    private func waitUntil(seconds: Int, _ done: () -> Bool) -> Bool {
+        for _ in 0..<(seconds * 100) { if done() { return true }; usleep(10_000) }
+        return done()
     }
 }

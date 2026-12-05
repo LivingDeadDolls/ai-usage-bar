@@ -1,4 +1,4 @@
-// 設定フォルダの一覧（人が編集する accounts.json と、アプリが書く discovered.json）の読み込みと、全アカウントの取得・重複排除・並べ替え。
+// 設定フォルダの一覧（人が編集する accounts.json と、アプリ専用の discovered.json）の読み込みと、全アカウントの取得・重複排除・並べ替え。
 import Foundation
 
 let home = FileManager.default.homeDirectoryForCurrentUser.path
@@ -9,10 +9,11 @@ let envKey = ["claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME"]
 // 取得用に起動した子の印。動いているセッションの数（Sessions.swift の countRunning）から外す
 let probeKey = "AI_USAGE_BAR_PROBE"
 
-// 設定ファイルの状態。無い／読めた／あるのに読めない（壊れている。上書きしない）
+// 設定ファイルの状態。無い／読めた／あるのに読めない（壊れている。上書きしない）。
+// exclude は表示しないフォルダ（accounts.json の "exclude" 欄。サービスの一覧ではないので dirs には入れない）
 enum SourcesFile {
     case missing
-    case ok([String: [String]])
+    case ok([String: [String]], exclude: [String])
     case broken(String)
 }
 
@@ -30,17 +31,19 @@ private func shortReason(_ error: Error) -> String {
 
 func readSources(_ file: String) -> SourcesFile {
     do {
-        return .ok(try JSONDecoder().decode([String: [String]].self, from: Data(contentsOf: URL(fileURLWithPath: file))))
+        var dirs = try JSONDecoder().decode([String: [String]].self, from: Data(contentsOf: URL(fileURLWithPath: file)))
+        let exclude = dirs.removeValue(forKey: "exclude") ?? []
+        return .ok(dirs, exclude: exclude)
     } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
         return .missing
     } catch { return .broken(shortReason(error)) }
 }
 
-// 動いているセッションのフォルダのうち、一覧に無くてログイン情報があるもの（Claude は .claude.json、Codex は auth.json）
-private func newLoginDirs(_ running: Running, in sources: [String: [String]]) -> [String: [String]] {
+// 動いているセッションのフォルダのうち、一覧にも exclude にも無くてログイン情報があるもの（Claude は .claude.json、Codex は auth.json）
+private func newLoginDirs(_ running: Running, in sources: [String: [String]], excluding exclude: Set<String>) -> [String: [String]] {
     var result: [String: [String]] = [:]
     for (provider, dirs) in running {
-        let known = (sources[provider] ?? []).map { ($0 as NSString).expandingTildeInPath }
+        let known = (sources[provider] ?? []).map { ($0 as NSString).expandingTildeInPath } + exclude
         let added = dirs.keys.sorted().filter {
             !known.contains($0) && FileManager.default.fileExists(atPath: $0 + (provider == "claude" ? "/.claude.json" : "/auth.json"))
         }
@@ -49,32 +52,41 @@ private func newLoginDirs(_ running: Running, in sources: [String: [String]]) ->
     return result
 }
 
-// 読んだ結果を「フォルダの一覧」と「読めない理由」にする。無いときは空（既定値にするかは呼び出し側が決める）
-private func unpack(_ state: SourcesFile, _ name: String) -> (dirs: [String: [String]], error: String?) {
+// 読んだ結果を「フォルダの一覧」「表示しないフォルダ」「読めない理由」にする。無いときは空（既定値にするかは呼び出し側が決める）
+private func unpack(_ state: SourcesFile, _ name: String) -> (dirs: [String: [String]], exclude: [String], error: String?) {
     switch state {
-    case .ok(let dirs): (dirs, nil)
-    case .missing: ([:], nil)
-    case .broken(let reason): ([:], "\(name) を読めない: \(reason)")
+    case .ok(let dirs, let exclude): (dirs, exclude, nil)
+    case .missing: ([:], [], nil)
+    case .broken(let reason): ([:], [], "\(name) を読めない: \(reason)")
     }
 }
 
-// 動いているセッションから見つけたフォルダを discovered.json へ足す。人が編集する accounts.json には書かない（保存が重なって手編集を失わないため）。
+// 動いているセッションから見つけたフォルダを discovered.json へ足す。discovered.json はアプリ専用で、人が編集する accounts.json には書かない
+// （手編集と自動の書き込みが重なって失われないため）。exclude のフォルダは足さない。
 // 排他ロックの中で読み直し、無いフォルダだけ足して atomic に書く。読んでから書くまでに別プロセスが書いた内容を失わないよう、判定をやり直す。
-// 壊れている discovered.json は上書きせず、見つけたフォルダはメモリ上でだけ足す
-private func updateDiscovered(_ file: String, known sources: [String: [String]], running: Running) -> (dirs: [String: [String]], error: String?) {
+// 壊れている discovered.json は上書きしない。ロックを取れないときも書かない。どちらも見つけたフォルダはメモリ上でだけ足す
+private func updateDiscovered(_ file: String, known sources: [String: [String]], exclude: Set<String>, running: Running) -> (dirs: [String: [String]], error: String?) {
     func fresh(_ found: [String: [String]]) -> [String: [String]] {
-        newLoginDirs(running, in: sources.merging(found) { $0 + $1 })
+        newLoginDirs(running, in: sources.merging(found) { $0 + $1 }, excluding: exclude)
+    }
+    func merged(_ dirs: [String: [String]]) -> [String: [String]] {
+        dirs.merging(fresh(dirs)) { $0 + $1 }
     }
     let first = unpack(readSources(file), "discovered.json")
-    if fresh(first.dirs).isEmpty { return first }
+    if fresh(first.dirs).isEmpty { return (first.dirs, first.error) }
     try? FileManager.default.createDirectory(atPath: (file as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+    func unsaved(_ reason: String) -> (dirs: [String: [String]], error: String?) {
+        (merged(first.dirs), first.error ?? "discovered.json を保存できない: \(reason)")
+    }
     let lock = open(file + ".lock", O_CREAT | O_RDWR, 0o600)
-    if lock >= 0 { flock(lock, LOCK_EX) }
-    defer { if lock >= 0 { close(lock) } }   // close でロックも外れる
-    var (dirs, error) = unpack(readSources(file), "discovered.json")
-    let added = fresh(dirs)
-    for (provider, new) in added { dirs[provider, default: []] += new }
-    if !added.isEmpty && error == nil {
+    guard lock >= 0 else { return unsaved("ロックファイルを開けない（\(String(cString: strerror(errno)))）") }
+    defer { close(lock) }   // close でロックも外れる
+    while flock(lock, LOCK_EX) != 0 {
+        if errno != EINTR { return unsaved("ロックを取れない（\(String(cString: strerror(errno)))）") }
+    }
+    let (read, _, error) = unpack(readSources(file), "discovered.json")
+    let dirs = merged(read)
+    if dirs != read && error == nil {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         try? encoder.encode(dirs).write(to: URL(fileURLWithPath: file), options: .atomic)
     }
@@ -83,19 +95,21 @@ private func updateDiscovered(_ file: String, known sources: [String: [String]],
 
 public struct Discovery: Sendable {
     public let accounts: [Account]
-    public let configError: String?   // accounts.json / discovered.json が読めないときの理由（どちらのファイルかを含む）
+    public let configError: String?   // accounts.json / discovered.json が読めない・discovered.json を保存できないときの理由（どちらのファイルかを含む）
 }
 
 // 並びは accounts.json（無ければ既定値）、そのあとに discovered.json のうち accounts.json に無いフォルダ。accounts.json には書かない
 public func discover(running: Running, file: String = configFile, discoveredFile: String = discoveredFile) -> Discovery {
     let state = readSources(file)
     var sources = defaultSources   // 無いときと壊れているときは既定値
-    if case .ok(let saved) = state { sources = saved }
-    let discovered = updateDiscovered(discoveredFile, known: sources, running: running)
-    let errors = [unpack(state, "accounts.json").error, discovered.error].compactMap { $0 }
-    // 同じサービスの同じフォルダ（チルダ展開後）は 1 つにまとめる
+    if case .ok(let saved, _) = state { sources = saved }
+    let (_, excluded, configError) = unpack(state, "accounts.json")
+    let exclude = Set(excluded.map { ($0 as NSString).expandingTildeInPath })
+    let discovered = updateDiscovered(discoveredFile, known: sources, exclude: exclude, running: running)
+    let errors = [configError, discovered.error].compactMap { $0 }
+    // 同じサービスの同じフォルダ（チルダ展開後）は 1 つにまとめ、exclude のフォルダは外す
     let accounts = ["codex", "claude"].flatMap { provider in
-        var seen = Set<String>()
+        var seen = exclude
         return ((sources[provider] ?? []) + (discovered.dirs[provider] ?? [])).map { ($0 as NSString).expandingTildeInPath }.filter { seen.insert($0).inserted }.map { dir in
             Account(provider: provider, dir: dir, env: dir == defaultDir[provider] ? [:] : [envKey[provider]!: dir])
         }

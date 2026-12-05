@@ -100,7 +100,7 @@ func selfTest() {
     print("selftest ok")
 }
 
-// accounts.json（人が編集。アプリは書かない）と discovered.json（アプリが書く）の扱い。
+// accounts.json（人が編集。アプリは書かない）と discovered.json（アプリ専用）の扱い。
 // 本物の ~/.config/usagebar と ~/Library/Application Support/ai-usage-bar は触らず、一時フォルダのファイルを引数で渡す
 func selfTestConfig() {
     let fm = FileManager.default
@@ -171,8 +171,42 @@ func selfTestConfig() {
         check(memoryOnly.accounts.last?.id == "claude:" + b && (try! String(contentsOfFile: brokenFound, encoding: .utf8)) == text)
     }
 
+    let none = base + "/none.json"
+    // exclude（accounts.json の表示しないフォルダ）: サービスを問わず、チルダ展開後のパスで照合する。
+    // accounts.json にあっても discovered.json にあっても動いているセッションのフォルダでも出さず、discovered.json にも書かない
+    let c = loginDir("c")
+    let ex = base + "/ex.json", exFound = base + "/ex-discovered.json"
+    write(ex, #"{"claude":["\#(a)","~/c1"],"codex":["\#(a)"],"exclude":["\#(b)","~/c1"]}"#)
+    write(exFound, #"{"claude":["\#(b)","\#(a)"]}"#)
+    let exBytes = bytes(ex), exFoundBytes = bytes(exFound)
+    let hidden = discover(running: ["claude": [b: 1], "codex": [b: 1]], file: ex, discoveredFile: exFound)
+    check(hidden.configError == nil && hidden.accounts.map(\.id) == ["codex:" + a, "claude:" + a])
+    check(bytes(ex) == exBytes && bytes(exFound) == exFoundBytes)
+    let exNew = base + "/ex-new.json"
+    let onlyC = discover(running: ["claude": [b: 1, c: 1], "codex": [b: 1]], file: ex, discoveredFile: exNew)
+    check(saved(exNew) == ["claude": [c]] && onlyC.accounts.map(\.id) == ["codex:" + a, "claude:" + a, "claude:" + c])   // exclude の b だけ書かれない
+    let exOnly = base + "/ex-only-new.json"
+    _ = discover(running: ["claude": [b: 1], "codex": [b: 1]], file: ex, discoveredFile: exOnly)
+    check(!fm.fileExists(atPath: exOnly) && !fm.fileExists(atPath: exOnly + ".lock"))
+    write(ex, #"{"claude":["\#(a)"],"codex":["\#(a)"],"exclude":["\#(a)"]}"#)   // 同じフォルダは両サービスとも消える
+    check(discover(running: [:], file: ex, discoveredFile: exOnly).accounts.isEmpty)
+    write(ex, #"{"claude":["\#(a)"],"exclude":"x"}"#)
+    check(discover(running: [:], file: ex, discoveredFile: exOnly).configError?.hasPrefix("accounts.json を読めない") == true)
+
+    // ロックファイルを開けない（場所がディレクトリ）とき: discovered.json は作らない・変えない。見つけたフォルダはその回だけ返し、理由も返す
+    let blockedFile = base + "/blocked.json"
+    try! fm.createDirectory(atPath: blockedFile + ".lock", withIntermediateDirectories: true)
+    let blocked = discover(running: ["claude": [a: 1]], file: none, discoveredFile: blockedFile)
+    check(!fm.fileExists(atPath: blockedFile) && blocked.configError?.hasPrefix("discovered.json を保存できない") == true)
+    check(blocked.accounts.map(\.id) == ["codex:" + codexHome, "claude:" + claudeHome, "claude:" + a])
+    write(blockedFile, #"{"claude":["/m1"]}"#)
+    let blockedBytes = bytes(blockedFile)
+    let blocked2 = discover(running: ["claude": [a: 1]], file: none, discoveredFile: blockedFile)
+    check(bytes(blockedFile) == blockedBytes && blocked2.configError?.hasPrefix("discovered.json を保存できない") == true)
+    check(blocked2.accounts.map(\.id) == ["codex:" + codexHome, "claude:" + claudeHome, "claude:/m1", "claude:" + a])
+
     // ロックの待ち中に別プロセスが書いても、読み直して残す
-    let none = base + "/none.json", racy = base + "/racy.json"
+    let racy = base + "/racy.json"
     write(racy, #"{"claude":["/m1"]}"#)
     let lock = open(racy + ".lock", O_CREAT | O_RDWR, 0o600)
     flock(lock, LOCK_EX)
@@ -194,7 +228,8 @@ func selfTestConfig() {
     check(done2.wait(timeout: .now() + 5) == .success && (try! String(contentsOfFile: racy, encoding: .utf8)) == "{oops")
 }
 
-// LineClient: 普通の子とは話せて、SIGTERM を無視して黙る子（孫がパイプを握る）でも期限で read が nil、close が戻る
+// LineClient: 普通の子とは話せて、SIGTERM を無視して黙る子（孫がパイプを握る）でも期限で read が nil、close が戻る。
+// 直接の子は close で必ず回収され（ゾンビを残さない）、子孫はグループごと止まる
 func selfTestLineClient() {
     let env = ["PATH": "/bin:/usr/bin"]
     let echo = try! LineClient("/bin/cat", [], env: env)
@@ -202,18 +237,23 @@ func selfTestLineClient() {
     check((echo.read { ($0["id"] as? Int) == 1 })?["id"] as? Int == 1)
     let closing = Date(); echo.close()
     check(Date().timeIntervalSince(closing) < 2)
+    func reaped(_ client: LineClient) -> Bool {
+        var status: Int32 = 0
+        return waitpid(client.pid, &status, WNOHANG) == -1 && errno == ECHILD   // 回収済みなら待つ子がもう無い
+    }
+    check(reaped(echo))
 
     let silent = try! LineClient("/bin/sh", ["-c", #"trap "" TERM; sleep 8"#], env: env, timeout: 0.5)
     let reading = Date()
     check(silent.read { _ in true } == nil)
     check(Date().timeIntervalSince(reading) < 2)
     let closingSilent = Date(); silent.close()
-    check(Date().timeIntervalSince(closingSilent) < 4)
+    check(Date().timeIntervalSince(closingSilent) < 4 && reaped(silent))
 
     // 子孫: SIGTERM を無視して黙る子が孫を起動していても、close のあとに孫が残らない（SIGTERM の無視は孫にも引き継がれるので SIGKILL まで届く）
-    func grandchild(_ script: String) -> (client: LineClient, pid: pid_t) {
+    func grandchild(_ script: String, timeout: Double = 20) -> (client: LineClient, pid: pid_t) {
         let file = NSTemporaryDirectory() + "usagebar-selftest-pid-" + UUID().uuidString
-        let client = try! LineClient("/bin/sh", ["-c", script, "sh", file], env: env)
+        let client = try! LineClient("/bin/sh", ["-c", script, "sh", file], env: env, timeout: timeout)
         for _ in 0..<50 {
             if let text = try? String(contentsOfFile: file, encoding: .utf8), let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)) { return (client, pid) }
             usleep(100_000)
@@ -228,11 +268,15 @@ func selfTestLineClient() {
     check(kill(stubborn.pid, 0) == 0)
     stubborn.client.close()
     check(gone(stubborn.pid))
-    // 直接の子が自分で終わる通常の場合は、子孫に何もしない
+    // 直接の子が自分で終わる通常の場合も、グループに残った補助プロセスは止める（取得用の CLI が残すものは不要）
     let normal = grandchild(#"sleep 30 & echo $! > "$1"; cat"#)
     normal.client.close()
-    check(kill(normal.pid, 0) == 0)
-    kill(normal.pid, SIGKILL)
+    check(gone(normal.pid) && reaped(normal.client))
+    // 孫を起動して応答せずにすぐ終わる子: 親が 1 に付け替わった孫も、グループなので止まる（孫が出力を握っているので read は期限で nil）
+    let early = grandchild(#"sleep 30 & echo $! > "$1"; exit 0"#, timeout: 0.5)
+    check(early.client.read { _ in true } == nil)
+    early.client.close()
+    check(gone(early.pid) && reaped(early.client))
 }
 
 func live() async {
