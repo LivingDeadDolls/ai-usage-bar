@@ -13,7 +13,6 @@ struct Panel: View {
     @State var dragging: String?
     @State var offset: CGSize = .zero
     @State var frames: [String: CGRect] = [:]
-    @AppStorage("collapsed") var collapsed = ""   // たたんでいる列（"claude,codex" の形）
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -29,16 +28,12 @@ struct Panel: View {
             }
             HStack(alignment: .top, spacing: 12) {
                 ForEach(["codex", "claude"], id: \.self) { provider in
+                    let folded = store.collapsed.contains(provider)
                     VStack(alignment: .leading, spacing: 10) {
-                        let folded = collapsed.split(separator: ",").contains(Substring(provider))
                         Button {
-                            withAnimation {
-                                var set = Set(collapsed.split(separator: ",").map(String.init))
-                                if folded { set.remove(provider) } else { set.insert(provider) }
-                                collapsed = set.sorted().joined(separator: ",")
-                            }
+                            withAnimation { store.setCollapsed(provider, !folded) }
                         } label: {
-                            // アイコンがトグル。表示中は背景付き、非表示は薄くする（メニューバーからも消える）
+                            // アイコンがトグル。表示中は背景付き、非表示は薄くする（メニューバーではロゴが残り、ドーナツだけ消える）
                             HStack(spacing: 6) {
                                 ProviderIcon(provider: provider, size: 16)
                                     .padding(4)
@@ -75,8 +70,8 @@ struct Panel: View {
                         } }
                     }
                     // たたんだ列は見出しの幅まで縮める。fixedSize が無いと見出しの文字が押しつぶされて縦に折り返す
-                    .frame(width: collapsed.split(separator: ",").contains(Substring(provider)) ? nil : 316)
-                    .fixedSize(horizontal: collapsed.split(separator: ",").contains(Substring(provider)), vertical: false)
+                    .frame(width: folded ? nil : 316)
+                    .fixedSize(horizontal: folded, vertical: false)
                 }
             }
         }

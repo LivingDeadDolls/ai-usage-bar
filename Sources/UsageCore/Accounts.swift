@@ -150,20 +150,35 @@ public func fetch(_ account: Account) async -> Account {
 }
 
 public struct Collected: Sendable {
-    public let accounts: [Account]    // 取得して、同じアカウントを除いたもの
+    public let all: [Account]         // 一覧の順に並べた、重複を除く前のもの。次回の previous に渡す
+    public let accounts: [Account]    // all から同じアカウントを除いたもの
     public let listed: Int            // 重複を除く前の数
     public let configError: String?
 }
 
-// アプリ（Store.refresh）と SelfTest --live が通る収集処理: 一覧を決め、全アカウントを並行して取得し、重複を除く
-public func collect(running: Running, file: String = configFile, discoveredFile: String = discoveredFile) async -> Collected {
+// アプリ（Store.refresh）と SelfTest --live が通る収集処理: 一覧を決め、アカウントを 1 件ずつ順番に取得し、重複を除く。
+// CLI 1 個で 90〜220MB のメモリを使うので、同時には起動しない。1 件取れるたびに onUpdate へ全体（重複を除く前）を渡す。
+// previous は前回の all。まだ取っていないアカウントは前回の値のままで、失敗したアカウントも前回の値を残す（merge）ので、
+// 途中でメールが消えて重複排除の結果が増減することがない。skipping のサービスは取得せず、前回の値をそのまま持つ
+public func collect(running: Running, file: String = configFile, discoveredFile: String = discoveredFile, previous: [Account] = [],
+                    skipping: Set<String> = [], onUpdate: (@MainActor @Sendable ([Account]) -> Void)? = nil) async -> Collected {
     let found = discover(running: running, file: file, discoveredFile: discoveredFile)
-    let fetched = await withTaskGroup(of: Account.self) { group in
-        for account in found.accounts { group.addTask { await fetch(account) } }
-        var result: [String: Account] = [:]; for await account in group { result[account.id] = account }
-        return result
+    var current = found.accounts.map { account in previous.first { $0.id == account.id } ?? account }
+    for (index, account) in found.accounts.enumerated() where !skipping.contains(account.provider) {
+        current[index] = merge(previous: previous, fetched: await fetch(account))
+        if let onUpdate { let snapshot = current; await onUpdate(snapshot) }
     }
-    return Collected(accounts: dedupe(found.accounts.compactMap { fetched[$0.id] }), listed: found.accounts.count, configError: found.configError)
+    return Collected(all: current, accounts: dedupe(current), listed: found.accounts.count, configError: found.configError)
+}
+
+// 取得の結果に前回の値を合わせる。成功なら新しい値と時刻。失敗で、前回の同じ id に値があれば、その値と時刻を残して新しい error を付ける
+public func merge(previous: [Account], fetched: Account, now: Date = Date()) -> Account {
+    var result = fetched
+    if fetched.usage != nil { result.fetchedAt = now; return result }
+    if let old = previous.first(where: { $0.id == fetched.id }), old.usage != nil {
+        result.usage = old.usage; result.fetchedAt = old.fetchedAt
+    }
+    return result
 }
 
 // 同じアカウントが複数のフォルダにあるときは、一覧で先に書かれたほうだけ残す

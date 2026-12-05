@@ -1,4 +1,4 @@
-// アカウント 1 件のカード。標準の枠を 1 本出し、5 時間やモデル別の枠は「詳細」で折りたたむ。
+// アカウント 1 件のカード。標準の枠を 1 本出し、5 時間やモデル別の枠は「詳細」で折りたたむ。取得に失敗したときは前回の値に警告の印を付ける。
 import SwiftUI
 import UsageCore
 
@@ -18,6 +18,11 @@ struct Card: View {
                 }
                 Text(account.usage?.accountEmail ?? (account.dir as NSString).abbreviatingWithTildeInPath)
                     .font(.system(size: 12, weight: .semibold)).lineLimit(1).truncationMode(.head)
+                // 取得に失敗して前回の値を出しているとき（値が無いときは下の赤字）
+                if account.usage != nil, let error = account.error {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.system(size: 10))
+                        .help("取得に失敗（前回 \(account.fetchedAt.map(clockText) ?? "?") の値を表示中）: \(error)")
+                }
                 if active {
                     Text("使用中 \(sessions)").font(.system(size: 9, weight: .bold)).foregroundStyle(.white)
                         .padding(.horizontal, 5).padding(.vertical, 1).background(.blue, in: Capsule())

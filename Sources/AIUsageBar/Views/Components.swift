@@ -14,6 +14,8 @@ private func resetFormatter(_ format: String) -> DateFormatter {
 private let timeOnly = resetFormatter("H:mm")
 private let dateAndTime = resetFormatter("M/d(E) H:mm")
 
+func clockText(_ date: Date) -> String { timeOnly.string(from: date) }
+
 func resetText(_ date: Date?) -> String {
     guard let date else { return "" }
     return "リセット " + (Calendar.current.isDate(date, inSameDayAs: Date()) ? timeOnly : dateAndTime).string(from: date)

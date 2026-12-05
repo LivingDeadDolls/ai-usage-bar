@@ -81,6 +81,23 @@ func selfTest() {
         Account(provider: "codex", dir: dir, env: [:], usage: email.map { Usage(primary: nil, secondary: nil, accountEmail: $0, loginMethod: nil) })
     }
     check(dedupe([mk("1", "a"), mk("2", "a"), mk("3", nil), mk("4", nil)]).map(\.dir) == ["1", "3", "4"])
+    // 取得に失敗しても前回の値を残す: 成功は新しい値で error なし。失敗は、前回があれば前回の値と時刻に新しい error、無ければ値なしと error。
+    // 前回に値が無い・別の id の前回は使わない。失敗が続いても、残すのは最後に成功した時刻
+    let (earlier, later) = (Date(timeIntervalSince1970: 1_799_990_000), Date(timeIntervalSince1970: 1_800_000_000))
+    let oldUsage = Usage(primary: nil, secondary: RateWindow(usedPercent: 10, resetsAt: nil, windowMinutes: 10080), accountEmail: "a", loginMethod: nil)
+    let newUsage = Usage(primary: nil, secondary: RateWindow(usedPercent: 20, resetsAt: nil, windowMinutes: 10080), accountEmail: "a", loginMethod: nil)
+    let kept = Account(provider: "codex", dir: "/1", env: [:], usage: oldUsage, error: "古い失敗", fetchedAt: earlier)
+    let success = merge(previous: [kept], fetched: Account(provider: "codex", dir: "/1", env: [:], usage: newUsage), now: later)
+    check(success.usage == newUsage && success.error == nil && success.fetchedAt == later)
+    let failure = Account(provider: "codex", dir: "/1", env: [:], error: "通信できない")
+    let held = merge(previous: [kept], fetched: failure, now: later)
+    check(held.usage == oldUsage && held.error == "通信できない" && held.fetchedAt == earlier)
+    check(merge(previous: [held], fetched: failure, now: later) == held)   // 失敗が続いても同じ
+    let bare = merge(previous: [Account(provider: "codex", dir: "/1", env: [:], error: "x"), Account(provider: "claude", dir: "/1", env: [:], usage: oldUsage, fetchedAt: earlier)], fetched: failure, now: later)
+    check(bare.usage == nil && bare.error == "通信できない" && bare.fetchedAt == nil)
+    check(merge(previous: [], fetched: failure, now: later).usage == nil)
+    // 残した値のメールで重複排除する（失敗した回にカードが増えない）
+    check(dedupe([mk("1", "a"), held, mk("3", "b")]).map(\.dir) == ["1", "3"])
     // 動いているセッションの割り当て: 取得に失敗した（usage が nil の）アカウントでも dir が一致すれば数える。
     // dir が違ってもログイン情報のメールが一致すれば表示中のアカウントに数える（失敗したアカウントのメールは dir から読む）。どれにも当たらなければ数えない
     let failed = Account(provider: "codex", dir: "/1", env: [:])
@@ -314,6 +331,33 @@ func selfTestLineClient() {
     check(gone(early.pid) && reaped(early.client))
 }
 
+// collect を一時ファイルの accounts.json で通す。ログインしていない空のフォルダを Claude と Codex に 1 つずつ入れ、実際に CLI を起動する。
+// 本物の ~/.config/usagebar と ~/Library/Application Support/ai-usage-bar は触らない。
+// 確かめること: 1 件ずつ順番に onUpdate が呼ばれる、値が取れなければエラーの文言が付く、前回の値は失敗しても残る、skipping は取得しない
+final class Updates: @unchecked Sendable { var sizes: [Int] = [] }
+
+func selfTestCollect() async {
+    let base = NSTemporaryDirectory() + "usagebar-selftest-collect-" + UUID().uuidString
+    let claudeDir = base + "/claude", codexDir = base + "/codex"
+    for dir in [claudeDir, codexDir] { try! FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true) }
+    let config = base + "/accounts.json", found = base + "/discovered.json"
+    try! Data(#"{"claude":["\#(claudeDir)"],"codex":["\#(codexDir)"]}"#.utf8).write(to: URL(fileURLWithPath: config))
+    let updates = Updates()
+    let first = await collect(running: [:], file: config, discoveredFile: found) { updates.sizes.append($0.count) }
+    check(first.listed == 2 && first.all.count == 2 && updates.sizes == [2, 2])   // 1 件ごとに全体（2 件）が渡る
+    check(first.all.map(\.id) == ["codex:" + codexDir, "claude:" + claudeDir])
+    for account in first.all { check(account.usage == nil && account.fetchedAt == nil && !(account.error ?? "").isEmpty) }
+    // 前回に値があれば、失敗しても残る（error は今回の理由）。隠した（skipping の）サービスは取得せず、前回のまま
+    let usage = Usage(primary: nil, secondary: RateWindow(usedPercent: 5, resetsAt: nil, windowMinutes: 10080), accountEmail: "z", loginMethod: nil)
+    let stamp = Date(timeIntervalSince1970: 1_799_990_000)
+    let previous = [Account(provider: "claude", dir: claudeDir, env: [:], usage: usage, fetchedAt: stamp),
+                    Account(provider: "codex", dir: codexDir, env: [:], usage: usage, error: "前回の失敗", fetchedAt: stamp)]
+    let second = await collect(running: [:], file: config, discoveredFile: found, previous: previous, skipping: ["codex"])
+    check(second.all[1].usage == usage && !(second.all[1].error ?? "").isEmpty && second.all[1].fetchedAt == stamp)   // claude: 失敗しても前回の値
+    check(second.all[0] == previous[1])   // codex: 取得せず、前回のまま
+    check(second.accounts.count == 2)
+}
+
 func live() async {
     signal(SIGPIPE, SIG_IGN)
     let running = runningDirs()
@@ -337,4 +381,6 @@ if CommandLine.arguments.contains("--live") {
     await live()
 } else {
     selfTest()
+    await selfTestCollect()
+    print("selftest collect ok")
 }

@@ -61,10 +61,11 @@ public struct Account: Identifiable, Equatable, Sendable {
     public let env: [String: String]
     public var usage: Usage?
     public var error: String?
+    public var fetchedAt: Date?    // usage を取れた時刻。取得に失敗して前回の値を残しているときは、その前回の時刻
     // 同じフォルダを両サービスに書いても別のアカウントになるよう、サービス名を付ける
     public var id: String { provider + ":" + dir }
 
-    public init(provider: String, dir: String, env: [String: String], usage: Usage? = nil, error: String? = nil) {
-        self.provider = provider; self.dir = dir; self.env = env; self.usage = usage; self.error = error
+    public init(provider: String, dir: String, env: [String: String], usage: Usage? = nil, error: String? = nil, fetchedAt: Date? = nil) {
+        self.provider = provider; self.dir = dir; self.env = env; self.usage = usage; self.error = error; self.fetchedAt = fetchedAt
     }
 }
