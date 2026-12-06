@@ -41,7 +41,7 @@ func fetchCodex(_ env: [String: String]) throws -> Usage {
     defer { client.close() }
     func call(_ id: Int, _ method: String) throws -> JSON? {
         var params: JSON = [:]
-        if method == "initialize" { params["clientInfo"] = ["name": "ai-usage-bar", "version": "0.1"] }
+        if method == "initialize" { params["clientInfo"] = ["name": "ai-usage-bar", "version": "0.1.0"] }
         try client.send(["id": id, "method": method, "params": params])
         let reply = client.read { ($0["id"] as? Int) == id }
         if let message = (reply?["error"] as? JSON)?["message"] as? String { throw FetchError(errorDescription: message) }
