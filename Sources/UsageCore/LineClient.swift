@@ -13,8 +13,8 @@ struct FetchError: LocalizedError { let errorDescription: String? }
 // 待っている応答以外の行（通知など）は読み飛ばす。
 // CLI は専用のプロセスグループで起動し、close はグループごと止める（直接の子が先に終わっても子孫が残らない）。
 // 期限（生成からの通算）を過ぎると read は nil を返し、close は子が SIGTERM を無視しても孫がパイプを握っていても戻る
-public final class LineClient {
-    public let pid: pid_t   // プロセスグループの ID でもある
+final class LineClient {
+    let pid: pid_t   // プロセスグループの ID でもある
     private let input: FileHandle, output: FileHandle   // 親側の端
     private var reaped = false
     var buffer = Data()
@@ -22,7 +22,7 @@ public final class LineClient {
     // パイプを作ってから子側の端を閉じるまでの間に、同時実行の別の spawn へ端が漏れないよう直列にする
     private static let spawnLock = NSLock()
 
-    public init(_ exe: String, _ args: [String], env: [String: String], cwd: String? = nil, timeout: Double = 20) throws {
+    init(_ exe: String, _ args: [String], env: [String: String], cwd: String? = nil, timeout: Double = 20) throws {
         deadline = DispatchTime.now().uptimeNanoseconds + UInt64(timeout * 1_000_000_000)
         Self.spawnLock.lock(); defer { Self.spawnLock.unlock() }
         func fail(_ what: String, _ code: Int32) -> FetchError { FetchError(errorDescription: "\(what): \(String(cString: strerror(code)))") }
@@ -58,12 +58,12 @@ public final class LineClient {
         output = FileHandle(fileDescriptor: fromChild[0], closeOnDealloc: true)
     }
 
-    public func send(_ object: JSON) throws {
+    func send(_ object: JSON) throws {
         var data = try JSONSerialization.data(withJSONObject: object); data.append(10)
         try input.write(contentsOf: data)
     }
 
-    public func read(until match: (JSON) -> Bool) -> JSON? {
+    func read(until match: (JSON) -> Bool) -> JSON? {
         let fd = output.fileDescriptor
         while true {
             if let newline = buffer.firstIndex(of: 10) {
@@ -90,7 +90,7 @@ public final class LineClient {
     // 入力を閉じると両 CLI とも自分で終わる。そのあと、直接の子が終わっていても生きていても、グループ全体へ SIGTERM、
     // 1 秒待って残れば SIGKILL を送る。正常に終わったあとに残る CLI の補助プロセスも不要なので止めてよい。
     // 直接の子は必ず waitpid で回収する（回収前のゾンビはグループに残って見えるので、待つ間も回収を試す）
-    public func close() {
+    func close() {
         try? input.close()
         waitUntil(seconds: 1) { reap() }
         kill(-pid, SIGTERM)

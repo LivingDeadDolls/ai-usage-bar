@@ -2,7 +2,7 @@
 import Foundation
 
 // account/read と account/rateLimits/read の result から作る。枠の種類は位置ではなく窓の長さで見分ける
-public func parseCodex(account: JSON?, limits: JSON) -> Usage? {
+func parseCodex(account: JSON?, limits: JSON) -> Usage? {
     guard let rateLimits = limits["rateLimits"] as? JSON else { return nil }
     func rateWindow(_ w: JSON) -> RateWindow {
         RateWindow(usedPercent: (w["usedPercent"] as? NSNumber)?.doubleValue,

@@ -4,7 +4,7 @@ import Foundation
 let home = FileManager.default.homeDirectoryForCurrentUser.path
 public let configFile = home + "/.config/usagebar/accounts.json"
 public let discoveredFile = home + "/Library/Application Support/ai-usage-bar/discovered.json"
-public let defaultDir = ["claude": home + "/.claude", "codex": home + "/.codex"]
+let defaultDir = ["claude": home + "/.claude", "codex": home + "/.codex"]
 let envKey = ["claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME"]
 // 取得用に起動した子の印。動いているセッションの数（Sessions.swift の countRunning）から外す
 let probeKey = "AI_USAGE_BAR_PROBE"
@@ -172,7 +172,7 @@ public func collect(running: Running, file: String = configFile, discoveredFile:
 }
 
 // 取得の結果に前回の値を合わせる。成功なら新しい値と時刻。失敗で、前回の同じ id に値があれば、その値と時刻を残して新しい error を付ける
-public func merge(previous: [Account], fetched: Account, now: Date = Date()) -> Account {
+func merge(previous: [Account], fetched: Account, now: Date = Date()) -> Account {
     var result = fetched
     if fetched.usage != nil { result.fetchedAt = now; return result }
     if let old = previous.first(where: { $0.id == fetched.id }), old.usage != nil {

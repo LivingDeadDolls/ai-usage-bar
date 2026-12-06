@@ -33,7 +33,18 @@ struct Bar: View {
                 Spacer()
                 Text(resetText(window.resetsAt)).foregroundStyle(.secondary)
             }.font(.system(size: 11))
-            ProgressView(value: used, total: 100).tint(color(used))
+            // ProgressView は、ライトモードで tint を無視して青く塗ることがあるので、自前の図形で描く。
+            // 0% でも端が見えるよう、幅は 1% 以上にする（ドーナツと同じ）
+            GeometryReader { geometry in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.primary.opacity(0.1))
+                    Capsule().fill(color(used)).frame(width: geometry.size.width * min(max(used, 1), 100) / 100)
+                }
+            }
+            .frame(height: 5)
+            .accessibilityElement()
+            .accessibilityLabel(title)
+            .accessibilityValue("\(Int(used))%")
         }
     }
 }

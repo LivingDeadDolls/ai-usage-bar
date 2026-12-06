@@ -5,15 +5,15 @@ import Foundation
 // provider → (設定フォルダ → 動いているセッションの数)。環境変数が無ければ既定のフォルダ
 public typealias Running = [String: [String: Int]]
 
-public struct ProcInfo {
-    public let exec: String       // KERN_PROCARGS2 の実行パス（起動時に指定された、シンボリックリンクのままのパス）
-    public let argv: [String]
-    public let env: [String]      // "NAME=値" の形
-    public init(exec: String, argv: [String], env: [String]) { self.exec = exec; self.argv = argv; self.env = env }
+struct ProcInfo {
+    let exec: String       // KERN_PROCARGS2 の実行パス（起動時に指定された、シンボリックリンクのままのパス）
+    let argv: [String]
+    let env: [String]      // "NAME=値" の形
+    init(exec: String, argv: [String], env: [String]) { self.exec = exec; self.argv = argv; self.env = env }
 }
 
 // KERN_PROCARGS2 の中身: Int32 の argc、実行パス、詰め物の NUL、argv を argc 個、環境変数（空文字列で終わる）
-public func parseProcArgs(_ bytes: [UInt8]) -> ProcInfo? {
+func parseProcArgs(_ bytes: [UInt8]) -> ProcInfo? {
     guard bytes.count > 4 else { return nil }
     let argc = bytes.withUnsafeBytes { Int($0.loadUnaligned(as: Int32.self)) }
     var index = 4
@@ -32,7 +32,7 @@ public func parseProcArgs(_ bytes: [UInt8]) -> ProcInfo? {
 }
 
 // argv[0]（無ければ実行パス）の末尾が claude / codex のプロセスだけ数える
-public func countRunning(_ processes: [ProcInfo]) -> Running {
+func countRunning(_ processes: [ProcInfo]) -> Running {
     var result: Running = [:]
     for process in processes {
         // 取得用に fetch が起動した子は、使用中に数えない
@@ -79,7 +79,7 @@ func json(_ path: String) -> JSON? {
 }
 
 // Codex の id_token（JWT）の中身からメールを取り出す。署名は確かめない（表示に使うだけ）
-public func jwtEmail(_ token: String) -> String? {
+func jwtEmail(_ token: String) -> String? {
     let parts = token.split(separator: ".")
     guard parts.count > 1 else { return nil }
     var payload = parts[1].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")

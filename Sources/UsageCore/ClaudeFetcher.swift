@@ -15,7 +15,7 @@ func isoDate(_ value: Any?) -> Date? {
 }
 
 // initialize の account と get_usage の応答から作る
-public func parseClaude(account: JSON?, usage: JSON) -> Usage? {
+func parseClaude(account: JSON?, usage: JSON) -> Usage? {
     guard let limits = usage["rate_limits"] as? JSON else { return nil }
     func window(_ key: String, _ minutes: Int) -> RateWindow? {
         guard let w = limits[key] as? JSON else { return nil }
