@@ -1,12 +1,12 @@
 #!/bin/zsh
 # ログイン時に AIUsageBar.app を 1 回起動する LaunchAgent を入れる。入っていれば入れ替える。
-# 使い方: scripts/install-launch-agent.sh [.app の場所]（既定は ~/Applications/AIUsageBar.app）
+# 使い方: Scripts/install-launch-agent.sh [.app の場所]（既定は ~/Applications/AIUsageBar.app）
 set -e
 # 相対パスは、リポジトリへ cd する前に、呼び出し元を基準に絶対パスへ直す
 APP_ARG="${1:-$APP_DEST}"
 [[ -n "$APP_ARG" ]] && APP_ARG="${APP_ARG:a}"
 cd "${0:A:h}/.."
-source scripts/config.sh
+source Scripts/config.sh
 APP="${APP_ARG:-$APP_DEFAULT_DEST}"
 PLIST="$HOME/Library/LaunchAgents/$APP_ID.plist"
 DOMAIN="gui/$(id -u)"

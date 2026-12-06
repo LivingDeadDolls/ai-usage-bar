@@ -10,10 +10,10 @@ let package = Package(
         .executableTarget(
             name: "AIUsageBar",
             dependencies: ["UsageCore"],
-            // Info.plist とアイコンは scripts/build-app.sh が .app へ置く（SPM のリソースバンドルは .app から探せない）
+            // Info.plist とアイコンは Scripts/build-app.sh が .app へ置く（SPM のリソースバンドルは .app から探せない）
             exclude: ["Info.plist", "Resources"]
         ),
-        // swift-testing。Command Line Tools だけの環境では素の swift test が動かないので、scripts/test.sh で流す
+        // swift-testing。Command Line Tools だけの環境では素の swift test が動かないので、Scripts/test.sh で流す
         .testTarget(name: "UsageCoreTests", dependencies: ["UsageCore"]),
     ],
     swiftLanguageModes: [.v5]

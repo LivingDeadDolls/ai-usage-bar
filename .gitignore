@@ -61,7 +61,7 @@ fastlane/Preview.html
 fastlane/screenshots/**/*.png
 fastlane/test_output
 
-# ai-usage-bar: SwiftPM の作業フォルダと、scripts/build-app.sh が作る .app（引数でここに出したとき用）
+# ai-usage-bar: SwiftPM の作業フォルダと、Scripts/build-app.sh が作る .app（引数でここに出したとき用）
 .swiftpm/
 *.app
 .DS_Store

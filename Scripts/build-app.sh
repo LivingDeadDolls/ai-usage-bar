@@ -1,12 +1,12 @@
 #!/bin/zsh
-# AIUsageBar.app を組み立てて、テスト（scripts/test.sh）を流す。作り直すときもこのスクリプトを流すだけでよい。
-# 使い方: scripts/build-app.sh [出力先の .app]（既定は ~/Applications/AIUsageBar.app。環境変数 APP_DEST でも指定できる）
+# AIUsageBar.app を組み立てて、テスト（Scripts/test.sh）を流す。作り直すときもこのスクリプトを流すだけでよい。
+# 使い方: Scripts/build-app.sh [出力先の .app]（既定は ~/Applications/AIUsageBar.app。環境変数 APP_DEST でも指定できる）
 set -e
 # 相対パスは、リポジトリへ cd する前に、呼び出し元を基準に絶対パスへ直す
 APP_ARG="${1:-$APP_DEST}"
 [[ -n "$APP_ARG" ]] && APP_ARG="${APP_ARG:a}"
 cd "${0:A:h}/.."
-source scripts/config.sh
+source Scripts/config.sh
 APP="${APP_ARG:-$APP_DEFAULT_DEST}"
 
 swift build -c release
@@ -22,5 +22,5 @@ cp Sources/AIUsageBar/Info.plist "$APP/Contents/Info.plist"
     -c "Set :CFBundleName $APP_NAME" -c "Set :CFBundleExecutable $APP_NAME" "$APP/Contents/Info.plist"
 codesign -s - --force "$APP"
 
-scripts/test.sh
+Scripts/test.sh
 echo "built: $APP"

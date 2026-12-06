@@ -1,5 +1,5 @@
 // 手元のアカウントを実際に取得して結果を標準出力に出す（動作確認用。検査はしない）。
-// 環境変数 AI_USAGE_BAR_LIVE=1 のときだけ動く: AI_USAGE_BAR_LIVE=1 scripts/test.sh --filter LiveTests
+// 環境変数 AI_USAGE_BAR_LIVE=1 のときだけ動く: AI_USAGE_BAR_LIVE=1 Scripts/test.sh --filter LiveTests
 import Foundation
 import Testing
 @testable import UsageCore

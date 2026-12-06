@@ -47,10 +47,10 @@ git clone https://github.com/LivingDeadDolls/ai-usage-bar.git
 cd ai-usage-bar
 
 # 1. アプリをビルドして ~/Applications に配置 (自己テストも実行されます)
-./scripts/build-app.sh
+./Scripts/build-app.sh
 
 # 2. ログイン時に自動起動する LaunchAgent を登録し、アプリを即時起動
-./scripts/install-launch-agent.sh
+./Scripts/install-launch-agent.sh
 ```
 
 > **Note**: アプリの終了ボタンで終了した場合、次回ログインまで再起動しません。手動で再度立ち上げたい場合は `open ~/Applications/AIUsageBar.app` を実行してください。
@@ -118,20 +118,20 @@ Package.swift
 Sources/UsageCore/      UI を持たないロジック（CLI との通信、応答の解析、アカウント一覧、セッション検出）
 Sources/AIUsageBar/     メニューバーとパネルの画面（SwiftUI）。Info.plist とロゴもここ
 Tests/UsageCoreTests/   swift-testing のテスト
-scripts/                .app の組み立て、テスト、LaunchAgent の登録（名前の設定は scripts/config.sh）
+Scripts/                .app の組み立て、テスト、LaunchAgent の登録（名前の設定は Scripts/config.sh）
 ```
 
 ### テスト
 
 ```bash
 swift test              # Xcode がある環境
-./scripts/test.sh       # Command Line Tools だけの環境（Testing.framework の場所を補って swift test を流す）
+./Scripts/test.sh       # Command Line Tools だけの環境（Testing.framework の場所を補って swift test を流す）
 ```
 
 手元のアカウントを実際に取得して結果を表示するテストは、環境変数を付けたときだけ動きます。
 
 ```bash
-AI_USAGE_BAR_LIVE=1 ./scripts/test.sh --filter fetchAllAccounts
+AI_USAGE_BAR_LIVE=1 ./Scripts/test.sh --filter fetchAllAccounts
 ```
 
 ---
@@ -147,9 +147,3 @@ defaults delete io.github.livingdeaddolls.ai-usage-bar
 ```
 
 `~/.config/usagebar/accounts.json` は手で作ったファイルなので、不要なら削除してください。
-
----
-
-## ロゴについて
-
-`Sources/AIUsageBar/Resources/` の `codex.svg` と `claude.svg` は OpenAI と Anthropic のロゴ（各社の商標）で、MIT ライセンスの対象外です。リポジトリを公開する場合は扱いを見直してください。ロゴは git の履歴にも含まれているため、ファイルを消すだけでなく、履歴から取り除く（`git filter-repo` など）か、ロゴを含まないリポジトリとして出し直す必要があります。
