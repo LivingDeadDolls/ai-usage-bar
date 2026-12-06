@@ -96,7 +96,7 @@ cd ai-usage-bar
 | **カードのドラッグ＆ドロップ** | 同一列内でアカウントの並び替え（メニューバーの並び順も連動） | あり |
 | **「› 詳細」をクリック** | 5時間枠やモデル別制限枠（Claude）のアコーディオンを開閉 | あり |
 | **更新ボタン (↻)** | 全アカウントの使用状況を即時再取得（非表示サービスを除く） | — |
-| **終了ボタン (✕)** | アプリを終了 | — |
+| **終了ボタン (⏻)** | アプリを終了 | — |
 
 ---
 
@@ -104,5 +104,52 @@ cd ai-usage-bar
 
 - **非公式インターフェースの利用**:
   本アプリは Claude Code の SDK 内部制御要求および Codex の実験的インターフェース（`app-server`）を利用しています。各 CLI のアップデートによって出力形式が変更された場合、一時的に取得エラーとなる可能性があります。
-- **ライトモード時のプログレスバー表示色**:
-  macOS 標準の進捗バーを使用している関係で、ライトモード環境下において一部のカラー指定が macOS 側に上書きされ、意図しない色調で描画されるケースが確認されています（今後のアップデートでカスタム描画に置き換え予定）。
+- **取得の失敗**:
+  CLI の一時的な失敗（スリープ復帰直後の通信断など）では、カードは前回の値を表示したまま、メールアドレスの右に警告アイコンを出します。Claude の使用量 API は呼び出しが多いと 429 を返すことがあると報告されています（[anthropics/claude-code#31021](https://github.com/anthropics/claude-code/issues/31021)）。本アプリはアカウントごとに 5 分に 1 回（1 時間に 12 回）しか呼びませんが、長時間の連続稼働での挙動は未検証です。
+
+---
+
+## 開発
+
+### プロジェクト構成
+
+```
+Package.swift
+Sources/UsageCore/      UI を持たないロジック（CLI との通信、応答の解析、アカウント一覧、セッション検出）
+Sources/AIUsageBar/     メニューバーとパネルの画面（SwiftUI）。Info.plist とロゴもここ
+Tests/UsageCoreTests/   swift-testing のテスト
+scripts/                .app の組み立て、テスト、LaunchAgent の登録（名前の設定は scripts/config.sh）
+```
+
+### テスト
+
+```bash
+swift test              # Xcode がある環境
+./scripts/test.sh       # Command Line Tools だけの環境（Testing.framework の場所を補って swift test を流す）
+```
+
+手元のアカウントを実際に取得して結果を表示するテストは、環境変数を付けたときだけ動きます。
+
+```bash
+AI_USAGE_BAR_LIVE=1 ./scripts/test.sh --filter fetchAllAccounts
+```
+
+---
+
+## アンインストール
+
+```bash
+launchctl bootout gui/$(id -u)/io.github.livingdeaddolls.ai-usage-bar
+rm ~/Library/LaunchAgents/io.github.livingdeaddolls.ai-usage-bar.plist
+rm -r ~/Applications/AIUsageBar.app
+rm -r ~/Library/Application\ Support/ai-usage-bar ~/Library/Caches/ai-usage-bar
+defaults delete io.github.livingdeaddolls.ai-usage-bar
+```
+
+`~/.config/usagebar/accounts.json` は手で作ったファイルなので、不要なら削除してください。
+
+---
+
+## ロゴについて
+
+`Sources/AIUsageBar/Resources/` の `codex.svg` と `claude.svg` は OpenAI と Anthropic のロゴ（各社の商標）で、MIT ライセンスの対象外です。リポジトリを公開する場合は扱いを見直してください。ロゴは git の履歴にも含まれているため、ファイルを消すだけでなく、履歴から取り除く（`git filter-repo` など）か、ロゴを含まないリポジトリとして出し直す必要があります。
